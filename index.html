@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>PDF Editor Pro — Advanced PDF Annotation</title>
+  <meta name="description" content="Advanced client-side PDF editor. Draw shapes, highlight text, add annotations, manage pages — all in your browser."/>
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Caveat:wght@400;700&family=Pacifico&family=Sacramento&family=Alex+Brush&display=swap"/>
+
+  <!-- PDF.js -->
+  <script src="libs/pdf.min.js"></script>
+  <!-- pdf-lib -->
+  <script src="libs/pdf-lib.min.js"></script>
+
+  <!-- Bootstrap Icons -->
+  <link rel="stylesheet" href="libs/bootstrap-icons.min.css"/>
+
+  <link rel="stylesheet" href="style.css"/>
+</head>
+<body>
+<div id="app">
+
+  <!-- ══════════════════════════════════════════════════
+       TOP BAR
+  ═════════════════════════════════════════════════════ -->
+  <header id="topbar" role="banner">
+
+    <a href="#" class="logo" aria-label="PDF Editor Pro">
+      <div class="logo-icon" aria-hidden="true"><i class="bi bi-file-earmark-pdf-fill" style="font-size: 14px; color: #fff;"></i></div>
+      <span class="logo-text">PDF<span>Pro</span></span>
+    </a>
+
+    <div class="divider-v" aria-hidden="true"></div>
+
+    <button id="btn-toggle-sidebar" class="tb-icon-btn" title="Toggle Sidebar (Ctrl+B)" aria-label="Toggle Sidebar"><i class="bi bi-layout-sidebar"></i></button>
+
+    <div class="divider-v" aria-hidden="true"></div>
+
+    <div id="file-name-display" aria-live="polite" title="Loaded file">No file loaded</div>
+
+    <div class="spacer"></div>
+
+    <div class="topbar-right">
+      <span id="page-info" aria-live="polite">—</span>
+
+      <div class="divider-v" aria-hidden="true"></div>
+
+      <!-- Undo / Redo -->
+      <button id="btn-undo" class="tb-icon-btn" disabled aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)"><i class="bi bi-arrow-counterclockwise"></i></button>
+      <button id="btn-redo" class="tb-icon-btn" disabled aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)"><i class="bi bi-arrow-clockwise"></i></button>
+
+      <div class="divider-v" aria-hidden="true"></div>
+
+      <!-- Download -->
+      <button id="btn-download" class="tb-icon-btn" disabled aria-label="Download PDF" title="Download edited PDF"><i class="bi bi-download"></i></button>
+      <!-- Print -->
+      <button id="btn-print" class="tb-icon-btn" disabled aria-label="Print" title="Print PDF"><i class="bi bi-printer"></i></button>
+
+      <div class="divider-v" aria-hidden="true"></div>
+
+      <button id="btn-open-topbar" class="btn-open" aria-label="Open PDF"><i class="bi bi-folder2-open"></i> Open PDF</button>
+    </div>
+
+  </header>
+
+  <!-- ══════════════════════════════════════════════════
+       TOOL STRIP (second row, full width)
+  ═════════════════════════════════════════════════════ -->
+  <div id="toolbar" role="toolbar" aria-label="Drawing tools">
+
+    <!-- Group 1: Navigation -->
+    <button class="tool-btn active" data-tool="select" title="Select Tool (V)" aria-label="Select tool"><i class="bi bi-cursor"></i></button>
+    <button class="tool-btn"        data-tool="pan"    title="Hand / Pan Tool (Spacebar)" aria-label="Pan tool"><i class="bi bi-hand-index-thumb"></i></button>
+
+    <div class="toolbar-sep" aria-hidden="true"></div>
+
+    <!-- Group 2: Annotation -->
+    <button class="tool-btn" data-tool="text"      title="Text (T)"       aria-label="Text tool"><i class="bi bi-type"></i></button>
+    <button class="tool-btn" data-tool="edit-text" title="Edit Existing Text (X)" aria-label="Edit text tool"><i class="bi bi-pencil-square"></i></button>
+    <button class="tool-btn" data-tool="highlight" title="Highlight (H)"  aria-label="Highlight tool"><i class="bi bi-highlighter"></i></button>
+    <button class="tool-btn" data-tool="pen"       title="Pen / Draw (P)" aria-label="Pen tool"><i class="bi bi-brush"></i></button>
+
+    <div class="toolbar-sep" aria-hidden="true"></div>
+
+    <!-- Group 3: Shapes -->
+    <button class="tool-btn" data-tool="rectangle" title="Rectangle (R)" aria-label="Rectangle tool"><i class="bi bi-square"></i></button>
+    <button class="tool-btn" data-tool="ellipse"   title="Ellipse (E)"   aria-label="Ellipse tool"><i class="bi bi-circle"></i></button>
+    <button class="tool-btn" data-tool="line"      title="Line (L)"      aria-label="Line tool"><i class="bi bi-slash-lg"></i></button>
+
+    <div class="toolbar-sep" aria-hidden="true"></div>
+
+    <!-- Group 4: Media & Sign -->
+    <button class="tool-btn" data-tool="image" title="Image Stamp (I)" aria-label="Image stamp tool"><i class="bi bi-image"></i></button>
+    <button class="tool-btn" id="btn-sign"     title="Sign (S)"        aria-label="Sign tool"><i class="bi bi-pen"></i></button>
+
+    <div class="toolbar-sep" aria-hidden="true"></div>
+
+    <!-- Group 5: Advanced (Sejda Parity) -->
+    <button class="tool-btn" data-tool="whiteout" title="Whiteout (W)" aria-label="Whiteout tool"><i class="bi bi-eraser"></i></button>
+    <button class="tool-btn" data-tool="redact"   title="Redact (D)"   aria-label="Redact tool"><i class="bi bi-eye-slash"></i></button>
+    <button class="tool-btn" data-tool="link"     title="Link (K)"     aria-label="Link tool"><i class="bi bi-link-45deg"></i></button>
+
+    <div class="toolbar-sep" aria-hidden="true"></div>
+
+    <!-- Group 6: Interactive Forms -->
+    <button class="tool-btn" data-tool="form-text"     title="Form Text Field" aria-label="Form Text Field"><i class="bi bi-input-cursor-text"></i></button>
+    <button class="tool-btn" data-tool="form-checkbox" title="Form Checkbox"   aria-label="Form Checkbox"><i class="bi bi-check-square"></i></button>
+    <button class="tool-btn" data-tool="form-dropdown" title="Form Dropdown"   aria-label="Form Dropdown"><i class="bi bi-chevron-expand"></i></button>
+
+    <div class="toolbar-spacer"></div>
+
+    <!-- Tool Options (right side, context-aware) -->
+    <div id="tool-options" aria-label="Tool options">
+
+      <!-- Color -->
+      <div class="topt-group" id="topt-color-wrap">
+        <label class="topt-label" for="topt-color">Color</label>
+        <input type="color" id="topt-color" class="topt-color" value="#7c6df3" aria-label="Tool color"/>
+      </div>
+
+      <!-- Stroke Width -->
+      <div class="topt-group" id="topt-stroke-wrap" style="display:none">
+        <label class="topt-label" for="topt-stroke">Width</label>
+        <input type="number" id="topt-stroke" class="topt-num" value="2" min="1" max="40" aria-label="Stroke width"/>
+      </div>
+
+      <!-- Font Size -->
+      <div class="topt-group" id="topt-fontsize-wrap" style="display:none">
+        <label class="topt-label" for="topt-fontsize">Size</label>
+        <input type="number" id="topt-fontsize" class="topt-num" value="18" min="6" max="144" aria-label="Font size"/>
+      </div>
+
+      <!-- Opacity -->
+      <div class="topt-group" id="topt-opacity-wrap" style="display:none">
+        <label class="topt-label" for="topt-opacity">Opacity</label>
+        <input type="range" id="topt-opacity" class="topt-range" value="100" min="10" max="100" step="5" aria-label="Opacity"/>
+        <span id="topt-opacity-val" class="topt-range-val">100%</span>
+      </div>
+
+      <!-- Fill toggle (shapes) -->
+      <div class="topt-group" id="topt-fill-wrap" style="display:none">
+        <label class="topt-label">Fill</label>
+        <label class="topt-check-label" for="topt-fill">
+          <input type="checkbox" id="topt-fill" checked aria-label="Fill shape"/>
+          On
+        </label>
+      </div>
+
+      <!-- Image scale -->
+      <div class="topt-group" id="topt-imgscale-wrap" style="display:none">
+        <label class="topt-label" for="topt-imgscale">Scale%</label>
+        <input type="number" id="topt-imgscale" class="topt-num" value="25" min="5" max="400" aria-label="Image scale percentage"/>
+      </div>
+
+    </div><!-- /#tool-options -->
+  </div><!-- /#toolbar -->
+
+  <!-- ══════════════════════════════════════════════════
+       SIDEBAR (tabs)
+  ═════════════════════════════════════════════════════ -->
+  <aside id="sidebar" role="complementary" aria-label="Panels">
+
+    <!-- Tab headers -->
+    <div id="sidebar-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tools" role="tab" aria-selected="true">Files</button>
+      <button class="tab-btn"        data-tab="pages" role="tab" aria-selected="false">Pages</button>
+    </div>
+
+    <!-- ── Tab: Files & History ─────────────────────── -->
+    <div id="tab-tools" class="tab-panel active" role="tabpanel">
+
+      <!-- File ops -->
+      <span class="s-label">File</span>
+      <input type="file" id="pdf-upload" accept=".pdf,application/pdf" aria-label="Select PDF"/>
+      <input type="file" id="img-upload" accept="image/png,image/jpeg,image/webp" aria-label="Select image"/>
+
+      <button id="btn-open-sidebar" class="btn btn-sb" aria-label="Open PDF">
+        <span class="bi"><i class="bi bi-folder2-open"></i></span> Open PDF
+      </button>
+      <button id="btn-close-pdf" class="btn btn-sb btn-danger" disabled aria-label="Close PDF">
+        <span class="bi"><i class="bi bi-x-circle"></i></span> Close PDF
+      </button>
+      <button id="btn-merge-pdf" class="btn btn-sb btn-neutral" disabled aria-label="Merge PDF">
+        <span class="bi"><i class="bi bi-plus-circle"></i></span> Merge PDF
+      </button>
+      <input type="file" id="pdf-merge-upload" accept=".pdf,application/pdf" style="display:none;" aria-label="Select PDF to merge"/>
+
+      <!-- History -->
+      <span class="s-label">History</span>
+      <div class="btn-row">
+        <button id="sb-undo" class="btn btn-sb" disabled aria-label="Undo"><i class="bi bi-arrow-counterclockwise"></i> Undo</button>
+        <button id="sb-redo" class="btn btn-sb" disabled aria-label="Redo"><i class="bi bi-arrow-clockwise"></i> Redo</button>
+      </div>
+
+      <!-- Image tool load -->
+      <span class="s-label" id="img-section-label" style="display:none">Image Stamp</span>
+      <div id="img-tool-panel" style="display:none">
+        <button id="btn-load-image" class="btn btn-sb btn-neutral">
+          <span class="bi"><i class="bi bi-image"></i></span> Load Image File
+        </button>
+        <img id="img-preview" src="" alt="Image preview"/>
+        <p class="img-hint" id="img-hint">Load an image, then click on the canvas to stamp it.</p>
+      </div>
+
+      <!-- Page operations -->
+      <span class="s-label">Page Operations</span>
+      <div class="btn-row">
+        <button id="btn-rotate-ccw" class="btn btn-sb btn-warning" disabled title="Rotate current page counter-clockwise">
+          <span class="bi"><i class="bi bi-arrow-90deg-left"></i></span> CCW
+        </button>
+        <button id="btn-rotate-cw" class="btn btn-sb btn-warning" disabled title="Rotate current page clockwise">
+          <span class="bi"><i class="bi bi-arrow-90deg-right"></i></span> CW
+        </button>
+      </div>
+      <button id="btn-delete-page" class="btn btn-sb btn-danger" disabled aria-label="Delete current page">
+        <span class="bi"><i class="bi bi-trash"></i></span> Delete Page
+      </button>
+
+      <!-- Export -->
+      <span class="s-label">Export</span>
+      <button id="sb-download" class="btn btn-sb btn-success" disabled aria-label="Download edited PDF">
+        <span class="bi"><i class="bi bi-download"></i></span> Download PDF
+      </button>
+      <button id="sb-print" class="btn btn-sb btn-neutral" disabled aria-label="Print PDF">
+        <span class="bi"><i class="bi bi-printer"></i></span> Print
+      </button>
+
+      <!-- Navigate (compact) -->
+      <span class="s-label">Navigate</span>
+      <div class="page-nav">
+        <button id="btn-prev" class="btn-icon-sq" disabled aria-label="Previous page"><i class="bi bi-chevron-left"></i></button>
+        <input  id="page-input" type="number" class="input-field" value="1" min="1" max="9999"
+                aria-label="Go to page"/>
+        <button id="btn-next" class="btn-icon-sq" disabled aria-label="Next page"><i class="bi bi-chevron-right"></i></button>
+      </div>
+
+      <!-- Zoom -->
+      <span class="s-label">Zoom</span>
+      <div class="zoom-row">
+        <button id="btn-zoom-out" class="btn-icon-sq" disabled aria-label="Zoom out"><i class="bi bi-dash"></i></button>
+        <span id="zoom-label" aria-live="polite">120%</span>
+        <button id="btn-zoom-in"  class="btn-icon-sq" disabled aria-label="Zoom in"><i class="bi bi-plus"></i></button>
+      </div>
+      <button id="btn-fit-width" class="btn btn-sb" disabled>
+        <span class="bi"><i class="bi bi-arrows-angle-expand"></i></span> Fit Width
+      </button>
+
+      <!-- Batch Tools -->
+      <span class="s-label">Batch Tools</span>
+      
+      <!-- Watermark Collapsible -->
+      <details class="sb-details">
+        <summary class="sb-details-summary"><i class="bi bi-shield-fill-check"></i> Watermark</summary>
+        <div class="sb-details-content">
+          <input type="text" id="watermark-text" class="input-field" placeholder="CONFIDENTIAL" style="margin-bottom:6px;"/>
+          <div class="topt-row" style="display:flex; gap:6px; margin-bottom:6px;">
+            <div style="flex:1;">
+              <label class="topt-label" for="watermark-size">Size</label>
+              <input type="number" id="watermark-size" class="input-field" value="48" min="10" max="120"/>
+            </div>
+            <div style="flex:1;">
+              <label class="topt-label" for="watermark-color">Color</label>
+              <input type="color" id="watermark-color" class="topt-color" value="#ff0000" style="width:100%; height:28px;"/>
+            </div>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label class="topt-label" for="watermark-opacity">Opacity</label>
+            <input type="range" id="watermark-opacity" class="topt-range" value="20" min="5" max="100" step="5" style="width:100%;"/>
+          </div>
+          <button id="btn-apply-watermark" class="btn btn-sb btn-success" disabled>Apply Watermark</button>
+        </div>
+      </details>
+
+      <!-- Page Numbers Collapsible -->
+      <details class="sb-details" style="margin-top:4px; margin-bottom:8px;">
+        <summary class="sb-details-summary"><i class="bi bi-hash"></i> Page Numbers</summary>
+        <div class="sb-details-content">
+          <div style="margin-bottom:6px;">
+            <label class="topt-label" for="pgnum-pos">Position</label>
+            <select id="pgnum-pos" class="input-field" style="background:var(--bg-glass); color:var(--text-primary); border:1px solid var(--border);">
+              <option value="bottom-center">Bottom Center</option>
+              <option value="bottom-right">Bottom Right</option>
+              <option value="bottom-left">Bottom Left</option>
+              <option value="top-center">Top Center</option>
+              <option value="top-right">Top Right</option>
+              <option value="top-left">Top Left</option>
+            </select>
+          </div>
+          <div class="topt-row" style="display:flex; gap:6px; margin-bottom:8px;">
+            <div style="flex:1;">
+              <label class="topt-label" for="pgnum-size">Size</label>
+              <input type="number" id="pgnum-size" class="input-field" value="12" min="6" max="36"/>
+            </div>
+            <div style="flex:1;">
+              <label class="topt-label" for="pgnum-color">Color</label>
+              <input type="color" id="pgnum-color" class="topt-color" value="#000000" style="width:100%; height:28px;"/>
+            </div>
+          </div>
+          <button id="btn-apply-pgnumbers" class="btn btn-sb btn-success" disabled>Apply Numbers</button>
+        </div>
+      </details>
+
+      <!-- Keyboard shortcuts -->
+      <span class="s-label">Shortcuts</span>
+      <div class="shortcut-list">
+        <div><kbd>V</kbd> Select &nbsp;<kbd>T</kbd> Text</div>
+        <div><kbd>H</kbd> Highlight &nbsp;<kbd>P</kbd> Pen</div>
+        <div><kbd>R</kbd> Rect &nbsp;<kbd>E</kbd> Ellipse &nbsp;<kbd>L</kbd> Line</div>
+        <div><kbd>I</kbd> Image &nbsp;<kbd>S</kbd> Sign &nbsp;<kbd>Esc</kbd> Cancel</div>
+        <div><kbd>W</kbd> Whiteout &nbsp;<kbd>D</kbd> Redact &nbsp;<kbd>K</kbd> Link</div>
+        <div><kbd>←</kbd><kbd>→</kbd> Pages &nbsp;<kbd>+</kbd><kbd>−</kbd> Zoom</div>
+        <div><kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> Undo/Redo</div>
+      </div>
+
+    </div><!-- /#tab-tools -->
+
+    <!-- ── Tab: Pages (thumbnails) ─────────────────── -->
+    <div id="tab-pages" class="tab-panel" role="tabpanel">
+      <div id="page-thumbs" aria-label="Page thumbnails">
+        <p style="font-size:11px;color:var(--text-muted);text-align:center;padding:20px 0;">
+          Open a PDF to see page thumbnails.
+        </p>
+      </div>
+    </div>
+
+  </aside><!-- /#sidebar -->
+
+  <!-- ══════════════════════════════════════════════════
+       CANVAS AREA
+  ═════════════════════════════════════════════════════ -->
+  <div id="canvas-container" style="grid-area: canvas; position: relative; overflow: hidden; display: flex; flex-direction: column; height: 100%; width: 100%;">
+    <main id="canvas-area" role="main" aria-label="PDF Viewer">
+
+      <!-- Drop zone (hidden after PDF loads) -->
+      <div id="drop-zone" role="button" tabindex="0"
+           aria-label="Drop PDF here or click to open"
+           onkeydown="if(event.key==='Enter'||event.key===' ')document.getElementById('pdf-upload').click()">
+        <div class="drop-icon" aria-hidden="true"><i class="bi bi-file-earmark-pdf" style="font-size: 48px; color: var(--text-secondary);"></i></div>
+        <h1 class="drop-title">Drop a PDF here</h1>
+        <p class="drop-sub">Or click the button below to browse your files.</p>
+        <button id="btn-open-drop" class="btn-upload"><i class="bi bi-folder2-open"></i> Browse Files</button>
+        <p class="drop-sub" style="font-size:11px;">Supported: <strong>.pdf</strong> · 100% client-side</p>
+      </div>
+
+      <!-- Canvas wrapper: pdf-canvas + overlay-canvas stacked -->
+      <div id="canvas-wrapper" style="display:none">
+        <canvas id="pdf-canvas"     aria-label="PDF page"></canvas>
+        <div id="text-layer" aria-hidden="true"></div>
+        <canvas id="overlay-canvas" aria-label="Drawing overlay"></canvas>
+        <!-- Floating text input for text tool -->
+        <input type="text" id="floating-text-box"
+               placeholder="Type text, press Enter"
+               aria-label="Text to place on PDF"/>
+        <!-- Floating edit toolbar for text editing -->
+        <div id="floating-edit-toolbar" style="display:none; position:absolute; z-index:1000; display:flex; gap:6px; align-items:center; background:var(--bg-elevated); border:1px solid var(--border-accent); border-radius:8px; padding:4px 8px; box-shadow:var(--shadow-lg), var(--shadow-glow); pointer-events:auto; backdrop-filter:blur(8px);">
+          <!-- Color picker input -->
+          <input type="color" id="fl-text-color" class="topt-color" style="width:20px; height:20px; border-radius:50%; cursor:pointer; border:1px solid var(--border); padding:0; background:transparent;" title="Change text color"/>
+          <!-- Font Size Decrease -->
+          <button id="fl-font-dec" class="btn-icon-sq" style="width:22px; height:22px; padding:0; display:grid; place-items:center; font-size:12px;" title="Decrease size"><i class="bi bi-dash"></i></button>
+          <!-- Font Size Value Display -->
+          <span id="fl-font-val" style="font-size:11px; font-weight:700; color:var(--text-secondary); min-width:16px; text-align:center;">18</span>
+          <!-- Font Size Increase -->
+          <button id="fl-font-inc" class="btn-icon-sq" style="width:22px; height:22px; padding:0; display:grid; place-items:center; font-size:12px;" title="Increase size"><i class="bi bi-plus"></i></button>
+          <div class="divider-v" style="width:1px; height:14px; background:var(--border); margin:0 2px;"></div>
+          <!-- Delete block button -->
+          <button id="fl-text-delete" class="tb-icon-btn" style="color:var(--danger); width:22px; height:22px; padding:0; display:grid; place-items:center; font-size:12px;" title="Delete block"><i class="bi bi-trash"></i></button>
+          <!-- Save check button -->
+          <button id="fl-text-save" class="btn btn-success" style="padding:2px 8px; font-size:10px; height:22px; border-radius:4px; line-height:1; display:flex; align-items:center; gap:2px;" title="Save (Enter)"><i class="bi bi-check-lg"></i> Done</button>
+        </div>
+      </div>
+
+    </main><!-- /#canvas-area -->
+
+    <!-- Floating Navigation and Zoom Widget -->
+    <div id="floating-widget-nav" class="floating-widget">
+      <button id="float-prev" class="float-btn" title="Previous Page (Left Arrow)"><i class="bi bi-chevron-left"></i></button>
+      <div class="float-page-info">
+        <input id="float-page-input" type="number" class="float-page-num" value="1" min="1" max="9999" aria-label="Page number"/>
+        <span id="float-page-total">/ —</span>
+      </div>
+      <button id="float-next" class="float-btn" title="Next Page (Right Arrow)"><i class="bi bi-chevron-right"></i></button>
+      
+      <div class="float-divider"></div>
+      
+      <button id="float-zoom-out" class="float-btn" title="Zoom Out (-)"><i class="bi bi-dash-lg"></i></button>
+      <span id="float-zoom-label" class="float-zoom-val">120%</span>
+      <button id="float-zoom-in" class="float-btn" title="Zoom In (+)"><i class="bi bi-plus-lg"></i></button>
+      <button id="float-fit-width" class="float-btn" title="Fit Width"><i class="bi bi-arrows-angle-expand"></i></button>
+      
+      <div class="float-divider"></div>
+      
+      <button id="float-invert" class="float-btn" title="Toggle Night Mode (Smart Invert)"><i class="bi bi-moon-stars"></i></button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════
+       STATUS BAR
+  ═════════════════════════════════════════════════════ -->
+  <div id="status-bar" role="status" aria-live="polite">
+    <div class="stat-segment">
+      <span>Tool:</span><span id="stat-tool">Select</span>
+    </div>
+    <div class="stat-segment">
+      <span style="opacity: 0.7; font-weight: 500;">Developed by Mahendra K. Hota</span>
+      <div class="stat-sep"></div>
+      <span id="stat-page">—</span>
+      <div class="stat-sep"></div>
+      <span id="stat-cursor">X: — Y: —</span>
+    </div>
+  </div>
+
+</div><!-- /#app -->
+
+<!-- Loading overlay -->
+<div id="loading-overlay" role="status" aria-live="polite">
+  <div class="spinner" aria-hidden="true"></div>
+  <p id="loading-text" class="loading-text">Processing…</p>
+</div>
+
+<!-- Signature Modal -->
+<div id="signature-modal" role="dialog" aria-modal="true" aria-labelledby="sig-title" style="display:none;">
+  <div class="sig-modal-content">
+    <div class="sig-modal-header">
+      <h2 id="sig-title">Create Signature</h2>
+      <button id="btn-sig-close" aria-label="Close modal">✕</button>
+    </div>
+    
+    <div class="sig-tabs" role="tablist">
+      <button class="sig-tab-btn active" data-sig-tab="draw" role="tab" aria-selected="true">Draw</button>
+      <button class="sig-tab-btn" data-sig-tab="type" role="tab" aria-selected="false">Type</button>
+      <button class="sig-tab-btn" data-sig-tab="upload" role="tab" aria-selected="false">Upload</button>
+    </div>
+
+    <!-- Signature Ink Color Picker -->
+    <div id="sig-color-picker" style="display:flex; align-items:center; gap:8px; margin-bottom:12px; padding:0 4px;">
+      <span class="topt-label" style="margin:0; font-size:10px;">Ink Color:</span>
+      <button type="button" class="sig-color-btn active" data-color="#000000" style="width:20px; height:20px; border-radius:50%; background:#000000; border:2px solid var(--border); cursor:pointer; padding:0; outline:none; transition:transform 0.1s;" title="Black Ink"></button>
+      <button type="button" class="sig-color-btn" data-color="#0e24b5" style="width:20px; height:20px; border-radius:50%; background:#0e24b5; border:2px solid var(--border); cursor:pointer; padding:0; outline:none; transition:transform 0.1s;" title="Blue Ink"></button>
+      <button type="button" class="sig-color-btn" data-color="#b50e0e" style="width:20px; height:20px; border-radius:50%; background:#b50e0e; border:2px solid var(--border); cursor:pointer; padding:0; outline:none; transition:transform 0.1s;" title="Red Ink"></button>
+    </div>
+    
+    <!-- Tab panels -->
+    <div id="sig-panel-draw" class="sig-tab-panel active" role="tabpanel">
+      <canvas id="sig-canvas" width="460" height="200" aria-label="Draw your signature here"></canvas>
+      <div class="sig-actions">
+        <button id="btn-sig-draw-clear" class="btn btn-sb btn-danger" style="width:auto;">Clear</button>
+      </div>
+    </div>
+    
+    <div id="sig-panel-type" class="sig-tab-panel" role="tabpanel">
+      <input type="text" id="sig-type-input" class="input-field" placeholder="Type your name..." maxlength="30" style="font-size:16px; margin-bottom:12px;"/>
+      <div class="sig-font-previews">
+        <div class="sig-font-option active" data-font="Pacifico" style="font-family:'Pacifico', cursive;">Name</div>
+        <div class="sig-font-option" data-font="Caveat" style="font-family:'Caveat', cursive;">Name</div>
+        <div class="sig-font-option" data-font="Sacramento" style="font-family:'Sacramento', cursive;">Name</div>
+        <div class="sig-font-option" data-font="Alex Brush" style="font-family:'Alex Brush', cursive;">Name</div>
+      </div>
+    </div>
+    
+    <div id="sig-panel-upload" class="sig-tab-panel" role="tabpanel">
+      <input type="file" id="sig-image-upload" accept="image/png,image/jpeg" style="display:none;"/>
+      <button id="btn-sig-upload-select" class="btn btn-sb btn-neutral"><i class="bi bi-folder2-open"></i> Select Signature Image (PNG/JPG)</button>
+      <p class="img-hint">Recommended: transparent PNG signature image.</p>
+      <img id="sig-upload-preview" src="" alt="Signature preview" style="display:none; max-height:100px; margin-top:8px; border-radius:4px; border:1px solid var(--border);"/>
+    </div>
+    
+    <div class="sig-modal-footer">
+      <button id="btn-sig-add" class="btn-upload" style="border-radius:var(--radius-sm);">Use Signature</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Link URL Prompt -->
+<div id="link-prompt-overlay" style="display:none;">
+  <div class="link-prompt-box">
+    <label for="link-url-input" style="font-weight:600; display:block; margin-bottom:8px;">Enter Hyperlink URL:</label>
+    <input type="url" id="link-url-input" class="input-field" placeholder="https://example.com" value="https://"/>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
+      <button id="btn-link-cancel" class="btn" style="padding:6px 12px; background:var(--bg-glass); color:var(--text-secondary); border:1px solid var(--border);">Cancel</button>
+      <button id="btn-link-save" class="btn btn-success" style="padding:6px 16px;">Create Link</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast container -->
+<div id="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

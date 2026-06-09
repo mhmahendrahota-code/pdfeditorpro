@@ -1,0 +1,2359 @@
+/**
+ * ================================================================
+ * PDF Editor Pro v3 â€” app.js
+ * ================================================================
+ * Advanced Features:
+ *   Â· 8 drawing tools: select, text (click-to-place), highlight,
+ *     pen (freehand), rectangle, ellipse, line, image stamp
+ *   Â· Interactive overlay canvas for real-time preview
+ *   Â· Coordinate conversion: canvas pixels â†” PDF points
+ *   Â· Page thumbnail strip with per-page rotate / delete
+ *   Â· Rotate page CW / CCW
+ *   Â· Delete page
+ *   Â· Undo / Redo (20-state history)
+ *   Â· Zoom: +/âˆ’, fit-width, Ctrl+scroll
+ *   Â· Keyboard shortcuts for all tools
+ *   Â· Live status bar: tool name, page, cursor PDF coordinates
+ *   Â· Context-aware toolbar options shown/hidden per tool
+ * ================================================================
+ */
+
+/* â”€â”€ PDF.js worker â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+// Force pdf.js to run in fake worker mode to prevent structured-cloning TypedArray corruption in Electron file:// protocol
+pdfjsLib.GlobalWorkerOptions.workerSrc = '';
+/* ================================================================
+   SECTION 1 â€” DOM REFERENCES
+================================================================ */
+const pdfUploadInput = document.getElementById('pdf-upload');
+const imgUploadInput = document.getElementById('img-upload');
+const dropZone = document.getElementById('drop-zone');
+const canvasWrapper = document.getElementById('canvas-wrapper');
+const pdfCanvas = document.getElementById('pdf-canvas');
+const textLayerDiv = document.getElementById('text-layer');
+const overlayCanvas = document.getElementById('overlay-canvas');
+const floatingTextBox = document.getElementById('floating-text-box');
+const canvasArea = document.getElementById('canvas-area');
+const fileNameDisplay = document.getElementById('file-name-display');
+const pageInfoDisplay = document.getElementById('page-info');
+const loadingOverlay = document.getElementById('loading-overlay');
+const loadingText = document.getElementById('loading-text');
+const toastContainer = document.getElementById('toast-container');
+
+// Sidebar Toggle & Floating Navigation Widget DOM References
+const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
+const floatingWidgetNav = document.getElementById('floating-widget-nav');
+const floatPrev = document.getElementById('float-prev');
+const floatNext = document.getElementById('float-next');
+const floatPageInput = document.getElementById('float-page-input');
+const floatPageTotal = document.getElementById('float-page-total');
+const floatZoomOut = document.getElementById('float-zoom-out');
+const floatZoomIn = document.getElementById('float-zoom-in');
+const floatZoomLabel = document.getElementById('float-zoom-label');
+const floatFitWidth = document.getElementById('float-fit-width');
+const floatInvert = document.getElementById('float-invert');
+
+
+// Floating Edit Toolbar DOM References
+const flEditToolbar = document.getElementById('floating-edit-toolbar');
+const flTextColor = document.getElementById('fl-text-color');
+const flFontDec = document.getElementById('fl-font-dec');
+const flFontVal = document.getElementById('fl-font-val');
+const flFontInc = document.getElementById('fl-font-inc');
+const flTextDelete = document.getElementById('fl-text-delete');
+const flTextSave = document.getElementById('fl-text-save');
+
+// === Floating Edit Toolbar Handlers ===
+if (flEditToolbar) {
+  // Prevent toolbar click from blurring the active text element
+  flEditToolbar.addEventListener('mousedown', e => {
+    e.preventDefault();
+  });
+
+  // Text color change
+  flTextColor.addEventListener('input', () => {
+    if (state.activeEditingTextItem) {
+      state.activeEditingTextItem.style.color = flTextColor.value;
+      state.activeEditingTextItem.style.setProperty('--edit-color', flTextColor.value);
+      state.activeEditingTextItem.dataset.pdfColor = flTextColor.value;
+      toptColor.value = flTextColor.value; // Sync with topbar
+    }
+  });
+
+  // Font size adjustments
+  const adjustFont = delta => {
+    if (!state.activeEditingTextItem) return;
+    const currentSize = parseInt(state.activeEditingTextItem.dataset.pdfH || toptFontsize.value, 10) || 18;
+    const newSize = Math.max(6, currentSize + delta);
+    state.activeEditingTextItem.dataset.pdfH = newSize;
+    state.activeEditingTextItem.style.fontSize = `${newSize * state.zoom}px`;
+    state.activeEditingTextItem.style.height = `${newSize * state.zoom}px`;
+    flFontVal.textContent = newSize;
+    toptFontsize.value = newSize; // Sync with topbar
+  };
+  flFontInc.addEventListener('click', () => adjustFont(1));
+  flFontDec.addEventListener('click', () => adjustFont(-1));
+
+  // Delete text block
+  flTextDelete.addEventListener('click', () => {
+    if (state.activeEditingTextItem) {
+      state.activeEditingTextItem.remove();
+      state.activeEditingTextItem = null;
+      flEditToolbar.style.display = 'none';
+    }
+  });
+
+  // Save (finalize) editing
+  flTextSave.addEventListener('click', () => {
+    if (state.activeEditingTextItem) {
+      // Trigger blur/finish
+      state.activeEditingTextItem.blur();
+    }
+    state.activeEditingTextItem = null;
+    flEditToolbar.style.display = 'none';
+  });
+}
+
+
+// Topbar
+const btnOpenTopbar = document.getElementById('btn-open-topbar');
+const btnUndo = document.getElementById('btn-undo');
+const btnRedo = document.getElementById('btn-redo');
+const btnDownload = document.getElementById('btn-download');
+const btnPrint = document.getElementById('btn-print');
+
+// Sidebar â€” Files tab
+const btnOpenSidebar = document.getElementById('btn-open-sidebar');
+const btnClosePdf = document.getElementById('btn-close-pdf');
+const sbUndo = document.getElementById('sb-undo');
+const sbRedo = document.getElementById('sb-redo');
+const btnLoadImage = document.getElementById('btn-load-image');
+const imgPreview = document.getElementById('img-preview');
+const imgHint = document.getElementById('img-hint');
+const imgSectionLabel = document.getElementById('img-section-label');
+const imgToolPanel = document.getElementById('img-tool-panel');
+const btnRotateCW = document.getElementById('btn-rotate-cw');
+const btnRotateCCW = document.getElementById('btn-rotate-ccw');
+const btnDeletePage = document.getElementById('btn-delete-page');
+const sbDownload = document.getElementById('sb-download');
+const sbPrint = document.getElementById('sb-print');
+const pageInput = document.getElementById('page-input');
+const btnPrev = document.getElementById('btn-prev');
+const btnNext = document.getElementById('btn-next');
+const btnZoomIn = document.getElementById('btn-zoom-in');
+const btnZoomOut = document.getElementById('btn-zoom-out');
+const zoomLabel = document.getElementById('zoom-label');
+const btnFitWidth = document.getElementById('btn-fit-width');
+
+// Drop zone
+const btnOpenDrop = document.getElementById('btn-open-drop');
+
+// Status bar
+const statTool = document.getElementById('stat-tool');
+const statPage = document.getElementById('stat-page');
+const statCursor = document.getElementById('stat-cursor');
+
+// Toolbar tool options
+const toptColor = document.getElementById('topt-color');
+const toptStroke = document.getElementById('topt-stroke');
+const toptFontsize = document.getElementById('topt-fontsize');
+const toptOpacity = document.getElementById('topt-opacity');
+const toptOpacityVal = document.getElementById('topt-opacity-val');
+const toptFill = document.getElementById('topt-fill');
+const toptImgscale = document.getElementById('topt-imgscale');
+
+// Tool option wrappers
+const toptColorWrap = document.getElementById('topt-color-wrap');
+const toptStrokeWrap = document.getElementById('topt-stroke-wrap');
+const toptFontsizeWrap = document.getElementById('topt-fontsize-wrap');
+const toptOpacityWrap = document.getElementById('topt-opacity-wrap');
+const toptFillWrap = document.getElementById('topt-fill-wrap');
+const toptImgscaleWrap = document.getElementById('topt-imgscale-wrap');
+
+// Sejda Specific Elements
+const btnMergePdf = document.getElementById('btn-merge-pdf');
+const pdfMergeUpload = document.getElementById('pdf-merge-upload');
+const btnApplyWatermark = document.getElementById('btn-apply-watermark');
+const btnApplyPgnumbers = document.getElementById('btn-apply-pgnumbers');
+
+/* ================================================================
+   SECTION 2 â€” APPLICATION STATE
+ ================================================================ */
+const state = {
+  pdfLibDoc: null,
+  pdfJsDoc: null,
+  embeddedFont: null,   // cached Helvetica font per document
+
+  currentPage: 1,
+  totalPages: 0,
+  zoom: 1.2,
+  rendering: false,
+  pendingRenderPage: null,
+
+  /** Intrinsic PDF page size in points (updated on each page render) */
+  currentPageSize: { width: 595, height: 842 },
+
+  fileName: 'document.pdf',
+  isLoaded: false,
+
+  /** Active drawing tool */
+  activeTool: 'select',
+
+  /** Image stamp: pending image data */
+  pendingImage: null,  // { bytes: ArrayBuffer, type: 'png'|'jpg', naturalW, naturalH }
+
+  /** Sejda signature and link states */
+  pendingSignature: null, // { bytes: ArrayBuffer, naturalW, naturalH }
+  pendingLinkCoords: null, // { sx, sy, ex, ey }
+  activeEditingTextItem: null, // currently focused text item for editing
+  embeddedDevanagariFont: null, // custom Hindi font
+};
+
+/* ================================================================
+   SECTION 3 â€” HISTORY (Undo / Redo)
+================================================================ */
+const MAX_HISTORY = 20;
+const history = { undoStack: [], redoStack: [] };
+
+async function pushToUndo() {
+  const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+  history.undoStack.push(bytes);
+  if (history.undoStack.length > MAX_HISTORY) history.undoStack.shift();
+  history.redoStack = [];
+  updateHistoryButtons();
+}
+
+async function performUndo() {
+  if (!history.undoStack.length) return;
+  setLoading(true, 'Undoingâ€¦');
+  try {
+    const current = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    history.redoStack.push(current);
+    await loadPdfFromBytes(history.undoStack.pop(), false);
+    updateHistoryButtons();
+    showToast('Undo', 'info', 1800);
+  } catch (e) { showToast('Undo failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+async function performRedo() {
+  if (!history.redoStack.length) return;
+  setLoading(true, 'Redoingâ€¦');
+  try {
+    const current = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    history.undoStack.push(current);
+    await loadPdfFromBytes(history.redoStack.pop(), false);
+    updateHistoryButtons();
+    showToast('Redo', 'info', 1800);
+  } catch (e) { showToast('Redo failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+/* ================================================================
+   SECTION 4 â€” UTILITIES
+================================================================ */
+function setLoading(v, msg = 'Processingâ€¦') {
+  loadingText.textContent = msg;
+  loadingOverlay.classList.toggle('visible', v);
+}
+
+function showToast(message, type = 'info', duration = 3200) {
+  const icons = { success: 'âœ…', error: 'âŒ', info: 'â„¹ï¸', warning: 'âš ï¸' };
+  const t = document.createElement('div');
+  t.className = `toast ${type}`;
+  const ico = document.createElement('span'); ico.className = 'toast-icon'; ico.textContent = icons[type] ?? 'â„¹ï¸';
+  const msg = document.createElement('span'); msg.textContent = message;
+  t.append(ico, msg);
+  toastContainer.appendChild(t);
+  setTimeout(() => {
+    t.classList.add('removing');
+    t.addEventListener('animationend', () => t.remove(), { once: true });
+  }, duration);
+}
+
+function hexToRgb(hex) {
+  return PDFLib.rgb(
+    parseInt(hex.slice(1, 3), 16) / 255,
+    parseInt(hex.slice(3, 5), 16) / 255,
+    parseInt(hex.slice(5, 7), 16) / 255
+  );
+}
+
+function isValidPdf(file) {
+  return file && (file.type === 'application/pdf' || file.type === '') && file.name.toLowerCase().endsWith('.pdf');
+}
+
+function updateZoomLabel() {
+  zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  if (floatZoomLabel) floatZoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+}
+
+function updateHistoryButtons() {
+  const noUndo = !history.undoStack.length;
+  const noRedo = !history.redoStack.length;
+  btnUndo.disabled = sbUndo.disabled = noUndo;
+  btnRedo.disabled = sbRedo.disabled = noRedo;
+}
+
+function updateButtonStates() {
+  const off = !state.isLoaded;
+  [btnDownload, btnPrint, btnClosePdf, sbDownload, sbPrint,
+    btnZoomIn, btnZoomOut, btnFitWidth, btnPrev, btnNext,
+    pageInput, btnRotateCW, btnRotateCCW, btnDeletePage,
+    btnMergePdf, btnApplyWatermark, btnApplyPgnumbers,
+  ].forEach(el => { if (el) el.disabled = off; });
+}
+
+/* ================================================================
+   SECTION 5 â€” COORDINATE CONVERSION
+================================================================ */
+
+/**
+ * Convert canvas pixel coordinates (from overlay-canvas events)
+ * to PDF point coordinates.
+ * PDF origin = bottom-left, Y increases upward.
+ * Canvas origin = top-left, Y increases downward.
+ */
+function canvasToPdf(cx, cy) {
+  return {
+    x: cx / state.zoom,
+    y: state.currentPageSize.height - (cy / state.zoom),
+  };
+}
+
+/* ================================================================
+   SECTION 6 â€” TOOL OPTIONS (toolbar context UI)
+================================================================ */
+
+/** Map: tool â†’ which option groups to show */
+const TOOL_OPTIONS_MAP = {
+  select: [],
+  pan: [],
+  text: ['color', 'fontsize'],
+  highlight: ['color', 'opacity'],
+  pen: ['color', 'stroke', 'opacity'],
+  rectangle: ['color', 'stroke', 'opacity', 'fill'],
+  ellipse: ['color', 'stroke', 'opacity', 'fill'],
+  line: ['color', 'stroke', 'opacity'],
+  image: ['opacity', 'imgscale'],
+  whiteout: [],
+  redact: [],
+  link: [],
+  'form-text': [],
+  'form-checkbox': [],
+  'form-dropdown': [],
+  'signature-stamp': ['opacity', 'imgscale'],
+  'edit-text': ['color', 'fontsize'],
+};
+
+const TOOL_CURSORS = {
+  select: 'default',
+  pan: 'grab',
+  text: 'text',
+  highlight: 'crosshair',
+  pen: 'crosshair',
+  rectangle: 'crosshair',
+  ellipse: 'crosshair',
+  line: 'crosshair',
+  image: 'cell',
+  whiteout: 'crosshair',
+  redact: 'crosshair',
+  link: 'crosshair',
+  'form-text': 'cell',
+  'form-checkbox': 'cell',
+  'form-dropdown': 'cell',
+  'signature-stamp': 'cell',
+};
+
+const TOOL_NAMES = {
+  select: 'Select', pan: 'Hand / Pan', text: 'Text', highlight: 'Highlight',
+  pen: 'Pen / Draw', rectangle: 'Rectangle', ellipse: 'Ellipse',
+  line: 'Line', image: 'Image Stamp',
+  whiteout: 'Whiteout', redact: 'Redact', link: 'Hyperlink',
+  'form-text': 'Form Text Field', 'form-checkbox': 'Form Checkbox', 'form-dropdown': 'Form Dropdown',
+  'signature-stamp': 'Signature Stamp',
+};
+
+function updateToolOptions(tool) {
+  const show = TOOL_OPTIONS_MAP[tool] ?? [];
+  toptColorWrap.style.display = show.includes('color') ? 'flex' : 'none';
+  toptStrokeWrap.style.display = show.includes('stroke') ? 'flex' : 'none';
+  toptFontsizeWrap.style.display = show.includes('fontsize') ? 'flex' : 'none';
+  toptOpacityWrap.style.display = show.includes('opacity') ? 'flex' : 'none';
+  toptFillWrap.style.display = show.includes('fill') ? 'flex' : 'none';
+  toptImgscaleWrap.style.display = show.includes('imgscale') ? 'flex' : 'none';
+
+  // Image tool panel in sidebar
+  const isImg = tool === 'image';
+  imgSectionLabel.style.display = imgToolPanel.style.display = isImg ? '' : 'none';
+}
+
+/** Activate a tool: update button states, cursor, status bar. */
+function setTool(tool) {
+  state.activeTool = tool;
+
+  // Update toolbar buttons
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tool === tool);
+  });
+
+  // Cursor
+  overlayCanvas.style.cursor = TOOL_CURSORS[tool] ?? 'default';
+
+  // Toggle class for panning cursor support
+  const container = document.getElementById('canvas-container');
+  if (container) {
+    container.classList.toggle('tool-pan-active', tool === 'pan');
+  }
+
+  // Status bar
+  statTool.textContent = TOOL_NAMES[tool] ?? tool;
+
+  // Show/hide toolbar options
+  updateToolOptions(tool);
+
+  // Cancel any floating text box
+  cancelFloatingText();
+
+  if (textLayerDiv) {
+    textLayerDiv.className = '';
+    textLayerDiv.classList.add(`tool-${tool}`);
+    textLayerDiv.classList.toggle('editing-active', tool === 'edit-text');
+  }
+
+  if (flEditToolbar) {
+    flEditToolbar.style.display = 'none';
+  }
+}
+
+/* ================================================================
+   SECTION 7 â€” PDF RENDERING (PDF.js)
+================================================================ */
+
+async function renderPage(pageNumber) {
+  if (!state.pdfJsDoc) return;
+
+  if (state.rendering) {
+    state.pendingRenderPage = pageNumber;
+    return;
+  }
+  state.rendering = true;
+  state.pendingRenderPage = null;
+
+  try {
+    const page = await state.pdfJsDoc.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: state.zoom });
+
+    // Update intrinsic page size (scale=1) for coordinate conversion
+    const vpNatural = page.getViewport({ scale: 1 });
+    state.currentPageSize = { width: vpNatural.width, height: vpNatural.height };
+
+    // Resize both canvases to match
+    pdfCanvas.width = overlayCanvas.width = viewport.width;
+    pdfCanvas.height = overlayCanvas.height = viewport.height;
+
+    await page.render({ canvasContext: pdfCanvas.getContext('2d'), viewport }).promise;
+
+    // Clear overlay after render
+    overlayCanvas.getContext('2d').clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+    // Render interactive text layer
+    await renderTextLayer(page);
+
+    state.currentPage = pageNumber;
+    pageInfoDisplay.textContent = `Page ${state.currentPage} / ${state.totalPages}`;
+    pageInput.value = state.currentPage;
+    statPage.textContent = `Page ${state.currentPage} / ${state.totalPages}`;
+
+    if (floatPageInput) floatPageInput.value = state.currentPage;
+    if (floatPageTotal) floatPageTotal.textContent = `/ ${state.totalPages}`;
+
+    btnPrev.disabled = state.currentPage <= 1;
+    btnNext.disabled = state.currentPage >= state.totalPages;
+
+    // Highlight active thumbnail
+    document.querySelectorAll('.thumb-item').forEach(el => {
+      el.classList.toggle('active-thumb', parseInt(el.dataset.page) === state.currentPage);
+    });
+
+  } catch (err) {
+    console.error('[renderPage]', err);
+    showToast('Failed to render page.', 'error');
+  } finally {
+    state.rendering = false;
+    if (state.pendingRenderPage !== null) {
+      const next = state.pendingRenderPage;
+      state.pendingRenderPage = null;
+      await renderPage(next);
+    }
+  }
+}
+
+/* ── Node.js fs (available via nodeIntegration) ── */
+const _fs      = require('fs');
+const _os      = require('os');
+const _path    = require('path');
+const _fontkit = require('@pdf-lib/fontkit');
+const _TEMP_PDF = _path.join(_os.tmpdir(), 'pdfeditor_preview.pdf');
+
+/**
+ * Loads a PDF from raw bytes into both pdf-lib (for editing) and pdf.js (for
+ * rendering). Before loading into pdf.js, we create a FRESH PDF document by
+ * copying all pages — this forces a full rewrite with no incremental updates
+ * and no compressed cross-reference streams, so pdf.js can parse it cleanly.
+ */
+async function loadPdfFromBytes(bytes, resetPage = true) {
+  try {
+    // ── 1. Load into pdf-lib for editing ──────────────────────────────────
+    state.pdfLibDoc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+    state.pdfLibDoc.registerFontkit(_fontkit);
+    state.embeddedFont = null;
+
+    // ── 2. Create a FRESH PDF (full rewrite, no incremental update) ────────
+    //   This removes all compressed cross-reference streams from the original
+    //   PDF so pdf.js can parse the text layer without FormatErrors.
+    const freshDoc = await PDFLib.PDFDocument.create();
+    freshDoc.registerFontkit(_fontkit);
+    const pageIndices = state.pdfLibDoc.getPageIndices();
+    const copiedPages = await freshDoc.copyPages(state.pdfLibDoc, pageIndices);
+    copiedPages.forEach(p => freshDoc.addPage(p));
+    const freshBytes = await freshDoc.save({ useObjectStreams: false });
+
+    // ── 3. Write fresh bytes to temp file so pdf.js loads via file:// ──────
+    //   Avoids ArrayBuffer structured-clone corruption in Electron's renderer.
+    _fs.writeFileSync(_TEMP_PDF, Buffer.from(freshBytes));
+    const fileUrl = 'file:///' + _TEMP_PDF.replace(/\\/g, '/') + '?t=' + Date.now();
+
+    if (state.pdfJsDoc) {
+      state.pdfJsDoc.destroy();
+      state.pdfJsDoc = null;
+    }
+    state.pdfJsDoc   = await pdfjsLib.getDocument(fileUrl).promise;
+    state.totalPages = state.pdfJsDoc.numPages;
+    state.isLoaded   = true;
+
+    pageInput.max = state.totalPages;
+    updateButtonStates();
+    updateHistoryButtons();
+
+    if (floatingWidgetNav) {
+      floatingWidgetNav.style.display = 'flex';
+      floatPageInput.max = state.totalPages;
+      floatPageTotal.textContent = `/ ${state.totalPages}`;
+    }
+
+    await renderPage(resetPage ? 1 : Math.min(state.currentPage, state.totalPages));
+
+    // Rebuild thumbnail strip asynchronously
+    buildThumbnails();
+
+  } catch (err) {
+    console.error('[loadPdfFromBytes]', err);
+    showToast('Could not parse PDF.', 'error');
+  }
+}
+
+
+/* ================================================================
+   SECTION 8 â€” THUMBNAILS
+================================================================ */
+const THUMB_SCALE = 0.14;
+
+async function buildThumbnails() {
+  const container = document.getElementById('page-thumbs');
+  container.innerHTML = '';
+
+  for (let i = 1; i <= state.totalPages; i++) {
+    const item = document.createElement('div');
+    item.className = 'thumb-item';
+    item.dataset.page = i;
+    if (i === state.currentPage) item.classList.add('active-thumb');
+
+    // Drag and drop events for reordering
+    item.draggable = true;
+    item.addEventListener('dragstart', e => {
+      item.classList.add('dragging');
+      e.dataTransfer.setData('text/plain', i);
+    });
+    item.addEventListener('dragend', () => {
+      item.classList.remove('dragging');
+      document.querySelectorAll('.thumb-item').forEach(el => el.classList.remove('drag-over'));
+    });
+    item.addEventListener('dragover', e => {
+      e.preventDefault();
+      item.classList.add('drag-over');
+    });
+    item.addEventListener('dragleave', () => {
+      item.classList.remove('drag-over');
+    });
+    item.addEventListener('drop', async e => {
+      e.preventDefault();
+      item.classList.remove('drag-over');
+      const fromPage = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      const toPage = parseInt(item.dataset.page, 10);
+      if (fromPage !== toPage) {
+        await reorderPages(fromPage, toPage);
+      }
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'thumb-canvas';
+
+    const footer = document.createElement('div');
+    footer.className = 'thumb-footer';
+
+    const numSpan = document.createElement('span');
+    numSpan.className = 'thumb-num';
+    numSpan.textContent = i;
+
+    const actions = document.createElement('div');
+    actions.className = 'thumb-actions';
+    actions.innerHTML = `
+      <button class="thumb-btn" data-action="rotate-cw"  data-page="${i}" title="Rotate CW" aria-label="Rotate page ${i} CW">â†»</button>
+      <button class="thumb-btn del" data-action="delete" data-page="${i}" title="Delete page" aria-label="Delete page ${i}">âœ•</button>
+    `;
+
+    footer.append(numSpan, actions);
+    item.append(canvas, footer);
+    container.appendChild(item);
+
+    // Navigate on item click
+    item.addEventListener('click', e => {
+      if (e.target.closest('.thumb-btn')) return;
+      goToPage(parseInt(item.dataset.page));
+    });
+
+    // Action buttons
+    actions.querySelectorAll('.thumb-btn').forEach(btn => {
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const pg = parseInt(btn.dataset.page);
+        if (btn.dataset.action === 'rotate-cw') await rotatePage(pg, 90);
+        if (btn.dataset.action === 'delete') await deletePage(pg);
+      });
+    });
+
+    // Render thumbnail (non-blocking via microtask chaining)
+    renderThumbnail(i, canvas);
+  }
+}
+
+async function reorderPages(fromPage, toPage) {
+  setLoading(true, 'Reordering pagesâ€¦');
+  try {
+    await pushToUndo();
+    const fromIdx = fromPage - 1;
+    const toIdx = toPage - 1;
+
+    const indices = Array.from({ length: state.totalPages }, (_, idx) => idx);
+    const [removed] = indices.splice(fromIdx, 1);
+    indices.splice(toIdx, 0, removed);
+
+    const newDoc = await PDFLib.PDFDocument.create();
+    const pages = await newDoc.copyPages(state.pdfLibDoc, indices);
+    pages.forEach(p => newDoc.addPage(p));
+
+    const bytes = new Uint8Array(await newDoc.save({ useObjectStreams: false }));
+    state.currentPage = toPage;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Page reordered successfully!', 'success');
+  } catch (err) {
+    console.error('[reorderPages]', err);
+    showToast('Failed to reorder pages.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function renderThumbnail(pageNum, canvasEl) {
+  try {
+    const page = await state.pdfJsDoc.getPage(pageNum);
+    const vp = page.getViewport({ scale: THUMB_SCALE });
+    canvasEl.width = vp.width;
+    canvasEl.height = vp.height;
+    await page.render({ canvasContext: canvasEl.getContext('2d'), viewport: vp }).promise;
+  } catch (err) {
+    console.warn(`[thumb ${pageNum}]`, err);
+  }
+}
+
+/* ================================================================
+   SECTION 9 â€” FILE OPERATIONS
+================================================================ */
+async function handleFileSelected(file) {
+  if (!isValidPdf(file)) { showToast('Please select a valid .pdf file.', 'error'); return; }
+  setLoading(true, 'Loading PDFâ€¦');
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    state.fileName = file.name;
+    fileNameDisplay.textContent = file.name;
+    fileNameDisplay.classList.add('loaded');
+
+    history.undoStack = [];
+    history.redoStack = [];
+
+    dropZone.style.display = 'none';
+    canvasWrapper.style.display = 'block';
+    pdfCanvas.style.display = 'block';
+    overlayCanvas.style.display = 'block';
+
+    await loadPdfFromBytes(bytes, true);
+    showToast(`"${file.name}" loaded.`, 'success');
+  } catch (err) { showToast('Failed to read file.', 'error'); }
+  finally { setLoading(false); pdfUploadInput.value = ''; }
+}
+
+function closePdf() {
+  if (state.pdfJsDoc) state.pdfJsDoc.destroy();
+  Object.assign(state, {
+    pdfLibDoc: null, pdfJsDoc: null, embeddedFont: null,
+    currentPage: 1, totalPages: 0, isLoaded: false,
+    fileName: 'document.pdf', pendingImage: null,
+  });
+  history.undoStack = [];
+  history.redoStack = [];
+
+  fileNameDisplay.textContent = 'No file loaded';
+  fileNameDisplay.classList.remove('loaded');
+  pageInfoDisplay.textContent = 'â€”';
+  pageInput.value = 1;
+  statPage.textContent = 'â€”';
+
+  if (floatingWidgetNav) floatingWidgetNav.style.display = 'none';
+
+  pdfCanvas.width = pdfCanvas.height = 0;
+  overlayCanvas.width = overlayCanvas.height = 0;
+  pdfCanvas.style.display = overlayCanvas.style.display = 'none';
+  canvasWrapper.style.display = 'none';
+  dropZone.style.display = 'flex';
+
+  document.getElementById('page-thumbs').innerHTML =
+    '<p style="font-size:11px;color:var(--text-muted);text-align:center;padding:20px 0;">Open a PDF to see page thumbnails.</p>';
+
+  cancelFloatingText();
+  updateButtonStates();
+  updateHistoryButtons();
+  showToast('PDF closed.', 'info');
+}
+
+// File input wiring
+pdfUploadInput.addEventListener('change', e => { const f = e.target.files?.[0]; if (f) handleFileSelected(f); });
+btnOpenTopbar.addEventListener('click', () => pdfUploadInput.click());
+btnOpenSidebar.addEventListener('click', () => pdfUploadInput.click());
+btnOpenDrop.addEventListener('click', () => pdfUploadInput.click());
+btnClosePdf.addEventListener('click', closePdf);
+
+// Collapsible Sidebar handler
+function toggleSidebar() {
+  const app = document.getElementById('app');
+  if (app) {
+    const isCollapsed = app.classList.toggle('sidebar-collapsed');
+    showToast(isCollapsed ? 'Sidebar hidden' : 'Sidebar shown', 'info', 1000);
+  }
+}
+if (btnToggleSidebar) {
+  btnToggleSidebar.addEventListener('click', toggleSidebar);
+}
+
+// Drag and drop
+function handleDrop(e) {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  const f = e.dataTransfer.files?.[0];
+  if (f) handleFileSelected(f);
+}
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', handleDrop);
+canvasArea.addEventListener('dragover', e => e.preventDefault());
+canvasArea.addEventListener('drop', handleDrop);
+
+/* ================================================================
+   SECTION 10 â€” PAGE OPERATIONS (Rotate / Delete)
+================================================================ */
+async function rotatePage(pageNum, degrees) {
+  if (!state.isLoaded) return;
+  setLoading(true, `Rotating page ${pageNum}â€¦`);
+  try {
+    await pushToUndo();
+    const page = state.pdfLibDoc.getPages()[pageNum - 1];
+    page.setRotation(PDFLib.degrees((page.getRotation().angle + degrees + 360) % 360));
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast(`Page ${pageNum} rotated ${degrees > 0 ? 'CW' : 'CCW'}.`, 'success');
+  } catch (err) { showToast('Rotate failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+async function deletePage(pageNum) {
+  if (!state.isLoaded || state.totalPages <= 1) {
+    showToast('Cannot delete the only page.', 'warning'); return;
+  }
+  setLoading(true, `Deleting page ${pageNum}â€¦`);
+  try {
+    await pushToUndo();
+    state.pdfLibDoc.removePage(pageNum - 1);
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    state.currentPage = Math.min(state.currentPage, state.totalPages - 1);
+    await loadPdfFromBytes(bytes, false);
+    showToast(`Page ${pageNum} deleted. Press Ctrl+Z to undo.`, 'warning');
+  } catch (err) { showToast('Delete failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+btnRotateCW.addEventListener('click', () => rotatePage(state.currentPage, 90));
+btnRotateCCW.addEventListener('click', () => rotatePage(state.currentPage, -90));
+btnDeletePage.addEventListener('click', () => deletePage(state.currentPage));
+
+/* ================================================================
+   SECTION 11 â€” DOWNLOAD & PRINT
+================================================================ */
+async function downloadPdf() {
+  if (!state.isLoaded) return;
+  setLoading(true, 'Preparing downloadâ€¦');
+  try {
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = Object.assign(document.createElement('a'), {
+      href: url, download: state.fileName.replace(/\.pdf$/i, '') + '_edited.pdf'
+    });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 8000);
+    showToast('Download started!', 'success');
+  } catch (err) { showToast('Download failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+async function printPdf() {
+  if (!state.isLoaded) return;
+  setLoading(true, 'Preparing printâ€¦');
+  try {
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const f = Object.assign(document.createElement('iframe'), {
+      style: 'position:fixed;inset:0;width:0;height:0;border:none;opacity:0;'
+    });
+    document.body.appendChild(f);
+    f.src = url;
+    f.addEventListener('load', () => {
+      try { f.contentWindow.print(); } catch (_) { window.open(url, '_blank'); }
+      setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 12000);
+    }, { once: true });
+    showToast('Print dialog opened.', 'info');
+  } catch (err) { showToast('Print failed.', 'error'); }
+  finally { setLoading(false); }
+}
+
+btnDownload.addEventListener('click', downloadPdf);
+sbDownload.addEventListener('click', downloadPdf);
+btnPrint.addEventListener('click', printPdf);
+sbPrint.addEventListener('click', printPdf);
+
+/* ================================================================
+   SECTION 12 â€” IMAGE TOOL (load image)
+================================================================ */
+btnLoadImage.addEventListener('click', () => imgUploadInput.click());
+
+imgUploadInput.addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    showToast('Use PNG, JPG, or WebP.', 'error'); return;
+  }
+  const bytes = await file.arrayBuffer();
+  const type = file.type.includes('png') ? 'png' : 'jpg';
+
+  // Get natural dimensions using an Image element
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: file.type }));
+  const img = new Image();
+  img.src = blobUrl;
+  await new Promise(res => { img.onload = res; img.onerror = res; });
+  URL.revokeObjectURL(blobUrl);
+
+  state.pendingImage = { bytes, type, naturalW: img.naturalWidth, naturalH: img.naturalHeight };
+
+  imgPreview.src = `data:${file.type};base64,${bufferToBase64(bytes)}`;
+  imgPreview.style.display = 'block';
+  imgHint.textContent = `"${file.name}" loaded. Click canvas to stamp.`;
+  imgUploadInput.value = '';
+  showToast('Image loaded â€” click canvas to place it.', 'success');
+});
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+/* ================================================================
+   SECTION 13 â€” DRAWING TOOLS (overlay canvas interaction)
+================================================================ */
+const overlayCtx = overlayCanvas.getContext('2d');
+
+const draw = {
+  active: false,
+  startX: 0, startY: 0,
+  currentX: 0, currentY: 0,
+  path: [],           // for pen tool: array of {x, y}
+  isPanning: false,
+  panStart: { x: 0, y: 0, scrollLeft: 0, scrollTop: 0 }
+};
+
+/* â”€â”€ Helper: get tool config values from inputs â”€â”€ */
+function getToolConfig() {
+  return {
+    color: toptColor.value || '#7c6df3',
+    stroke: parseInt(toptStroke.value, 10) || 2,
+    fontSize: parseInt(toptFontsize.value, 10) || 18,
+    opacity: (parseInt(toptOpacity.value, 10) || 100) / 100,
+    fill: toptFill.checked,
+    imgScale: (parseInt(toptImgscale.value, 10) || 25) / 100,
+  };
+}
+
+/* â”€â”€ Preview helpers (overlay canvas) â”€â”€ */
+function clearOverlay() {
+  overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+}
+
+function styleOverlay(cfg) {
+  const hex = cfg.color;
+  const [r, g, b] = [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ];
+  overlayCtx.globalAlpha = cfg.opacity;
+  overlayCtx.strokeStyle = `rgb(${r},${g},${b})`;
+  overlayCtx.fillStyle = `rgba(${r},${g},${b},0.35)`;
+  overlayCtx.lineWidth = cfg.stroke;
+  overlayCtx.lineCap = 'round';
+  overlayCtx.lineJoin = 'round';
+}
+
+function drawRectPreview(sx, sy, ex, ey, cfg) {
+  clearOverlay();
+  styleOverlay(cfg);
+  const w = ex - sx, h = ey - sy;
+  if (cfg.fill) overlayCtx.fillRect(sx, sy, w, h);
+  overlayCtx.strokeRect(sx, sy, w, h);
+}
+
+function drawEllipsePreview(sx, sy, ex, ey, cfg) {
+  clearOverlay();
+  styleOverlay(cfg);
+  const cx = (sx + ex) / 2, cy = (sy + ey) / 2;
+  const rx = Math.abs(ex - sx) / 2, ry = Math.abs(ey - sy) / 2;
+  overlayCtx.beginPath();
+  overlayCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  if (cfg.fill) overlayCtx.fill();
+  overlayCtx.stroke();
+}
+
+function drawLinePreview(sx, sy, ex, ey, cfg) {
+  clearOverlay();
+  styleOverlay(cfg);
+  overlayCtx.beginPath();
+  overlayCtx.moveTo(sx, sy);
+  overlayCtx.lineTo(ex, ey);
+  overlayCtx.stroke();
+}
+
+function drawHighlightPreview(sx, sy, ex, ey, cfg) {
+  clearOverlay();
+  overlayCtx.globalAlpha = 0.38;
+  const hex = cfg.color;
+  overlayCtx.fillStyle = hex;
+  overlayCtx.fillRect(sx, sy, ex - sx, ey - sy);
+}
+
+/* â”€â”€ Mouse events â”€â”€ */
+overlayCanvas.addEventListener('mousedown', e => {
+  if (!state.isLoaded) return;
+  const { offsetX: x, offsetY: y } = e;
+
+  if (state.activeTool === 'select') return;
+
+  if (state.activeTool === 'pan') {
+    draw.isPanning = true;
+    overlayCanvas.style.cursor = 'grabbing';
+    draw.panStart = {
+      x: e.clientX,
+      y: e.clientY,
+      scrollLeft: canvasArea.scrollLeft,
+      scrollTop: canvasArea.scrollTop
+    };
+    return;
+  }
+
+  if (state.activeTool === 'text') {
+    handleTextToolClick(x, y);
+    return;
+  }
+
+  if (state.activeTool === 'image') {
+    handleImageStamp(x, y);
+    return;
+  }
+
+  if (state.activeTool === 'signature-stamp') {
+    handleSignatureStamp(x, y);
+    return;
+  }
+
+  if (['form-text', 'form-checkbox', 'form-dropdown'].includes(state.activeTool)) {
+    handleFormFieldClick(x, y);
+    return;
+  }
+
+  draw.active = true;
+  draw.startX = x; draw.startY = y;
+  draw.currentX = x; draw.currentY = y;
+  draw.path = [{ x, y }];
+});
+
+overlayCanvas.addEventListener('mousemove', e => {
+  const { offsetX: x, offsetY: y } = e;
+
+  // Update status bar cursor coordinates
+  const pdfCoord = canvasToPdf(x, y);
+  statCursor.textContent = `X: ${pdfCoord.x.toFixed(1)}pt  Y: ${pdfCoord.y.toFixed(1)}pt`;
+
+  if (draw.isPanning) {
+    const dx = e.clientX - draw.panStart.x;
+    const dy = e.clientY - draw.panStart.y;
+    canvasArea.scrollLeft = draw.panStart.scrollLeft - dx;
+    canvasArea.scrollTop = draw.panStart.scrollTop - dy;
+    return;
+  }
+
+  if (!draw.active) return;
+  draw.currentX = x; draw.currentY = y;
+
+  const cfg = getToolConfig();
+
+  switch (state.activeTool) {
+    case 'highlight':
+      drawHighlightPreview(draw.startX, draw.startY, x, y, cfg); break;
+    case 'pen':
+      styleOverlay(cfg);
+      overlayCtx.beginPath();
+      overlayCtx.moveTo(draw.path[draw.path.length - 1].x, draw.path[draw.path.length - 1].y);
+      overlayCtx.lineTo(x, y);
+      overlayCtx.stroke();
+      draw.path.push({ x, y });
+      break;
+    case 'rectangle':
+      drawRectPreview(draw.startX, draw.startY, x, y, cfg); break;
+    case 'ellipse':
+      drawEllipsePreview(draw.startX, draw.startY, x, y, cfg); break;
+    case 'line':
+      drawLinePreview(draw.startX, draw.startY, x, y, cfg); break;
+    case 'whiteout':
+      drawRectPreview(draw.startX, draw.startY, x, y, { color: '#ffffff', stroke: 1, opacity: 1, fill: true }); break;
+    case 'redact':
+      drawRectPreview(draw.startX, draw.startY, x, y, { color: '#000000', stroke: 1, opacity: 1, fill: true }); break;
+    case 'link':
+      drawRectPreview(draw.startX, draw.startY, x, y, { color: '#7c6df3', stroke: 1, opacity: 0.5, fill: false }); break;
+  }
+});
+
+overlayCanvas.addEventListener('mouseup', async e => {
+  if (draw.isPanning) {
+    draw.isPanning = false;
+    overlayCanvas.style.cursor = 'grab';
+    return;
+  }
+
+  if (!draw.active) return;
+  draw.active = false;
+  draw.currentX = e.offsetX;
+  draw.currentY = e.offsetY;
+
+  const tool = state.activeTool;
+  if (tool === 'select' || tool === 'pan' || tool === 'text' || tool === 'image' || tool === 'signature-stamp' || ['form-text', 'form-checkbox', 'form-dropdown'].includes(tool)) return;
+
+  const cfg = getToolConfig();
+
+  // Minimum drag threshold (avoid accidental single-pixel commits)
+  const dx = Math.abs(draw.currentX - draw.startX);
+  const dy = Math.abs(draw.currentY - draw.startY);
+  if (dx < 3 && dy < 3 && tool !== 'pen') { clearOverlay(); return; }
+
+  if (tool === 'link') {
+    showLinkPrompt(draw.startX, draw.startY, draw.currentX, draw.currentY);
+    return;
+  }
+
+  await commitDrawing(tool, cfg);
+});
+
+overlayCanvas.addEventListener('mouseleave', () => {
+  statCursor.textContent = 'X: â€” Y: â€”';
+  if (draw.isPanning) {
+    draw.isPanning = false;
+    overlayCanvas.style.cursor = 'grab';
+  }
+});
+
+/* â”€â”€ Commit drawing to PDF â”€â”€ */
+async function commitDrawing(tool, cfg) {
+  setLoading(true, 'Applyingâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+    const color = hexToRgb(cfg.color);
+
+    const start = canvasToPdf(draw.startX, draw.startY);
+    const end = canvasToPdf(draw.currentX, draw.currentY);
+
+    switch (tool) {
+      case 'highlight': {
+        const x = Math.min(start.x, end.x);
+        const y = Math.min(start.y, end.y);
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        page.drawRectangle({ x, y, width: w, height: h, color, opacity: 0.38, borderWidth: 0 });
+        break;
+      }
+      case 'pen': {
+        // Convert all path points and draw line segments
+        for (let i = 1; i < draw.path.length; i++) {
+          const p1 = canvasToPdf(draw.path[i - 1].x, draw.path[i - 1].y);
+          const p2 = canvasToPdf(draw.path[i].x, draw.path[i].y);
+          page.drawLine({
+            start: { x: p1.x, y: p1.y }, end: { x: p2.x, y: p2.y },
+            thickness: cfg.stroke, color, opacity: cfg.opacity
+          });
+        }
+        break;
+      }
+      case 'rectangle': {
+        const x = Math.min(start.x, end.x);
+        const y = Math.min(start.y, end.y);
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        page.drawRectangle({
+          x, y, width: w, height: h,
+          color: cfg.fill ? color : undefined,
+          borderColor: color,
+          borderWidth: cfg.stroke,
+          opacity: cfg.opacity,
+        });
+        break;
+      }
+      case 'ellipse': {
+        const cx = (start.x + end.x) / 2;
+        const cy = (start.y + end.y) / 2;
+        const rx = Math.abs(end.x - start.x) / 2;
+        const ry = Math.abs(end.y - start.y) / 2;
+        page.drawEllipse({
+          x: cx, y: cy, xScale: rx, yScale: ry,
+          color: cfg.fill ? color : undefined,
+          borderColor: color,
+          borderWidth: cfg.stroke,
+          opacity: cfg.opacity,
+        });
+        break;
+      }
+      case 'line': {
+        page.drawLine({
+          start: { x: start.x, y: start.y },
+          end: { x: end.x, y: end.y },
+          thickness: cfg.stroke, color, opacity: cfg.opacity,
+        });
+        break;
+      }
+      case 'whiteout': {
+        const x = Math.min(start.x, end.x);
+        const y = Math.min(start.y, end.y);
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        page.drawRectangle({
+          x, y, width: w, height: h,
+          color: PDFLib.rgb(1, 1, 1),
+          borderWidth: 0,
+        });
+        break;
+      }
+      case 'redact': {
+        const x = Math.min(start.x, end.x);
+        const y = Math.min(start.y, end.y);
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        page.drawRectangle({
+          x, y, width: w, height: h,
+          color: PDFLib.rgb(0, 0, 0),
+          borderWidth: 0,
+        });
+        break;
+      }
+    }
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+
+  } catch (err) {
+    console.error('[commitDrawing]', err);
+    showToast('Failed to apply drawing.', 'error');
+  } finally {
+    setLoading(false);
+    clearOverlay();
+    draw.path = [];
+  }
+}
+
+/* ================================================================
+   SECTION 14 â€” TEXT TOOL (click-to-place)
+================================================================ */
+let textClickPos = { canvasX: 0, canvasY: 0 };
+
+function handleTextToolClick(cx, cy) {
+  const cfg = getToolConfig();
+
+  textClickPos = { canvasX: cx, canvasY: cy };
+
+  // Position and style the floating input
+  floatingTextBox.style.left = `${cx}px`;
+  floatingTextBox.style.top = `${cy}px`;
+  floatingTextBox.style.fontSize = `${cfg.fontSize * state.zoom}px`;
+  floatingTextBox.style.color = cfg.color;
+  floatingTextBox.style.display = 'block';
+  floatingTextBox.value = '';
+  floatingTextBox.focus();
+  // Show floating edit toolbar near text box
+  flEditToolbar.style.left = `${cx + 10}px`;
+  flEditToolbar.style.top = `${cy + 10}px`;
+  flEditToolbar.style.display = 'flex';
+}
+
+async function commitText() {
+  const text = floatingTextBox.value.trim();
+  cancelFloatingText();
+  if (!text || !state.isLoaded) return;
+
+  const cfg = getToolConfig();
+  // Determine if text contains Hindi characters
+  const containsHindi = /[\u0900-\u097F]/.test(text);
+  setLoading(true, 'Adding textâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+    const { width } = page.getSize();
+
+    if (containsHindi) {
+      if (!state.embeddedDevanagariFont) {
+        // Load Devanagari font from CDN (TTF)
+        const resp = await fetch('https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf');
+        const fontBytes = await resp.arrayBuffer();
+        state.embeddedDevanagariFont = await state.pdfLibDoc.embedFont(new Uint8Array(fontBytes));
+      }
+      var font = state.embeddedDevanagariFont;
+    } else {
+      if (!state.embeddedFont) {
+        state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+      }
+      var font = state.embeddedFont;
+    }
+    const pdfPos = canvasToPdf(textClickPos.canvasX, textClickPos.canvasY);
+
+    // Clamp to page bounds
+    const pdfX = Math.max(0, Math.min(pdfPos.x, width));
+    const pdfY = Math.max(0, pdfPos.y);
+
+    page.drawText(text, {
+      x: pdfX, y: pdfY,
+      size: cfg.fontSize, font,
+      color: hexToRgb(cfg.color),
+    });
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Text added âœ¨', 'success', 1800);
+  } catch (err) {
+    console.error('[commitText]', err);
+    showToast('Failed to add text.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+function cancelFloatingText() {
+  floatingTextBox.style.display = 'none';
+  floatingTextBox.value = '';
+}
+
+floatingTextBox.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); commitText(); }
+  if (e.key === 'Escape') cancelFloatingText();
+});
+
+// Click outside float box â†’ commit
+document.addEventListener('mousedown', e => {
+  if (floatingTextBox.style.display !== 'none' && !floatingTextBox.contains(e.target)) {
+    commitText();
+  }
+});
+
+/* ================================================================
+   SECTION 15 â€” IMAGE STAMP TOOL
+================================================================ */
+async function handleImageStamp(cx, cy) {
+  if (!state.pendingImage) {
+    showToast('Load an image first (Files â†’ Image Stamp).', 'warning');
+    return;
+  }
+
+  const cfg = getToolConfig();
+  setLoading(true, 'Stamping imageâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    const { bytes, type, naturalW, naturalH } = state.pendingImage;
+    let embeddedImg;
+    if (type === 'png') embeddedImg = await state.pdfLibDoc.embedPng(bytes);
+    else embeddedImg = await state.pdfLibDoc.embedJpg(bytes);
+
+    // Scale the image
+    const scaledW = naturalW * cfg.imgScale;
+    const scaledH = naturalH * cfg.imgScale;
+
+    // Convert click position to PDF coords, center image on click
+    const pdfPos = canvasToPdf(cx, cy);
+    const x = pdfPos.x - scaledW / 2;
+    const y = pdfPos.y - scaledH / 2;
+
+    page.drawImage(embeddedImg, { x, y, width: scaledW, height: scaledH, opacity: cfg.opacity });
+
+    const bytes2 = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes2, false);
+    showToast('Image stamped!', 'success');
+  } catch (err) {
+    console.error('[imageStamp]', err);
+    showToast('Failed to stamp image.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* ================================================================
+   SECTION 16 â€” ZOOM CONTROLS
+================================================================ */
+const ZOOM_STEP = 0.15, ZOOM_MIN = 0.3, ZOOM_MAX = 4.0;
+
+btnZoomIn.addEventListener('click', async () => {
+  if (!state.isLoaded) return;
+  state.zoom = Math.min(state.zoom + ZOOM_STEP, ZOOM_MAX);
+  updateZoomLabel(); await renderPage(state.currentPage);
+});
+btnZoomOut.addEventListener('click', async () => {
+  if (!state.isLoaded) return;
+  state.zoom = Math.max(state.zoom - ZOOM_STEP, ZOOM_MIN);
+  updateZoomLabel(); await renderPage(state.currentPage);
+});
+
+btnFitWidth.addEventListener('click', async () => {
+  if (!state.isLoaded) return;
+  const page = await state.pdfJsDoc.getPage(state.currentPage);
+  const vp1 = page.getViewport({ scale: 1 });
+  state.zoom = Math.min(Math.max((canvasArea.clientWidth - 48) / vp1.width, ZOOM_MIN), ZOOM_MAX);
+  updateZoomLabel(); await renderPage(state.currentPage);
+});
+
+canvasArea.addEventListener('wheel', async e => {
+  if (!state.isLoaded || !e.ctrlKey) return;
+  e.preventDefault();
+  state.zoom = e.deltaY < 0
+    ? Math.min(state.zoom + ZOOM_STEP, ZOOM_MAX)
+    : Math.max(state.zoom - ZOOM_STEP, ZOOM_MIN);
+  updateZoomLabel(); await renderPage(state.currentPage);
+}, { passive: false });
+
+/* ================================================================
+   SECTION 17 â€” PAGE NAVIGATION
+================================================================ */
+async function goToPage(n) {
+  let p = parseInt(n, 10);
+  if (isNaN(p) || p < 1) p = 1;
+  if (p > state.totalPages) p = state.totalPages;
+  if (p === state.currentPage) return;
+  await renderPage(p);
+}
+
+btnPrev.addEventListener('click', () => goToPage(state.currentPage - 1));
+btnNext.addEventListener('click', () => goToPage(state.currentPage + 1));
+pageInput.addEventListener('keydown', e => { if (e.key === 'Enter') goToPage(pageInput.value); });
+pageInput.addEventListener('blur', () => goToPage(pageInput.value));
+
+/* ================================================================
+   SECTION 18 â€” SIDEBAR TABS
+================================================================ */
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected', 'false'); });
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active'); btn.setAttribute('aria-selected', 'true');
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+  });
+});
+
+/* ================================================================
+   SECTION 19 â€” TOOLBAR TOOL BUTTONS
+================================================================ */
+document.querySelectorAll('.tool-btn').forEach(btn => {
+  btn.addEventListener('click', () => setTool(btn.dataset.tool));
+});
+
+/* ================================================================
+   SECTION 20 â€” TOOL OPTIONS LIVE UPDATES
+================================================================ */
+toptOpacity.addEventListener('input', () => {
+  toptOpacityVal.textContent = `${toptOpacity.value}%`;
+});
+
+toptColor.addEventListener('input', () => {
+  if (state.activeEditingTextItem) {
+    state.activeEditingTextItem.style.color = toptColor.value;
+    state.activeEditingTextItem.style.setProperty('--edit-color', toptColor.value);
+    state.activeEditingTextItem.dataset.pdfColor = toptColor.value;
+    if (flTextColor) flTextColor.value = toptColor.value; // Sync with floating toolbar
+  }
+});
+
+toptFontsize.addEventListener('input', () => {
+  if (state.activeEditingTextItem) {
+    const newSize = parseInt(toptFontsize.value, 10) || 18;
+    state.activeEditingTextItem.style.fontSize = `${newSize * state.zoom}px`;
+    state.activeEditingTextItem.style.height = `${newSize * state.zoom}px`;
+    state.activeEditingTextItem.dataset.pdfH = newSize;
+    if (flFontVal) flFontVal.textContent = newSize; // Sync with floating toolbar
+  }
+});
+
+/* ================================================================
+   SECTION 21 â€” KEYBOARD SHORTCUTS
+================================================================ */
+let spacePressed = false;
+let previousTool = 'select';
+
+document.addEventListener('keydown', async e => {
+  // Always handle Ctrl+Z / Ctrl+Y
+  if (e.ctrlKey && e.key === 'z') { e.preventDefault(); await performUndo(); return; }
+  if (e.ctrlKey && (e.key === 'y' || (e.shiftKey && e.key === 'z'))) {
+    e.preventDefault(); await performRedo(); return;
+  }
+
+  // Ctrl+B sidebar toggle
+  if (e.ctrlKey && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    toggleSidebar();
+    return;
+  }
+
+  const inInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA';
+
+  // Spacebar temporary pan tool
+  if (e.key === ' ' && !inInput && !spacePressed) {
+    e.preventDefault();
+    spacePressed = true;
+    previousTool = state.activeTool;
+    setTool('pan');
+    return;
+  }
+
+  // Tool shortcuts (only when not typing)
+  if (!inInput) {
+    const toolMap = {
+      v: 'select', t: 'text', h: 'highlight', p: 'pen',
+      r: 'rectangle', e: 'ellipse', l: 'line', i: 'image',
+      w: 'whiteout', d: 'redact', k: 'link', x: 'edit-text'
+    };
+    if (toolMap[e.key.toLowerCase()]) { setTool(toolMap[e.key.toLowerCase()]); return; }
+
+    if (e.key.toLowerCase() === 's') {
+      signatureModal.style.display = 'flex';
+      resetSignatureCanvas();
+      return;
+    }
+
+    if (e.key === 'Escape') { cancelFloatingText(); setTool('select'); return; }
+
+    switch (e.key) {
+      case 'ArrowRight': case 'PageDown':
+        if (state.currentPage < state.totalPages) await renderPage(state.currentPage + 1); break;
+      case 'ArrowLeft': case 'PageUp':
+        if (state.currentPage > 1) await renderPage(state.currentPage - 1); break;
+      case '+': case '=':
+        if (state.isLoaded) { state.zoom = Math.min(state.zoom + ZOOM_STEP, ZOOM_MAX); updateZoomLabel(); await renderPage(state.currentPage); } break;
+      case '-':
+        if (state.isLoaded) { state.zoom = Math.max(state.zoom - ZOOM_STEP, ZOOM_MIN); updateZoomLabel(); await renderPage(state.currentPage); } break;
+    }
+  }
+});
+
+document.addEventListener('keyup', e => {
+  if (e.key === ' ' && spacePressed) {
+    spacePressed = false;
+    setTool(previousTool);
+  }
+});
+
+// History sidebar buttons
+btnUndo.addEventListener('click', performUndo);
+btnRedo.addEventListener('click', performRedo);
+sbUndo.addEventListener('click', performUndo);
+sbRedo.addEventListener('click', performRedo);
+
+/* ================================================================
+   SECTION 22 â€” SEJDA ADVANCED FUNCTIONALITY HELPERS
+================================================================ */
+
+// â”€â”€ 1. Hyperlink Annotation â”€â”€
+const linkPromptOverlay = document.getElementById('link-prompt-overlay');
+const linkUrlInput = document.getElementById('link-url-input');
+const btnLinkCancel = document.getElementById('btn-link-cancel');
+const btnLinkSave = document.getElementById('btn-link-save');
+
+function showLinkPrompt(sx, sy, ex, ey) {
+  state.pendingLinkCoords = { sx, sy, ex, ey };
+  linkPromptOverlay.style.display = 'flex';
+  linkUrlInput.focus();
+}
+
+function closeLinkPrompt() {
+  linkPromptOverlay.style.display = 'none';
+  state.pendingLinkCoords = null;
+  clearOverlay();
+}
+
+async function commitLink() {
+  const url = linkUrlInput.value.trim();
+  if (!url || !state.pendingLinkCoords || !state.isLoaded) {
+    closeLinkPrompt();
+    return;
+  }
+
+  setLoading(true, 'Adding link...');
+  try {
+    await pushToUndo();
+    const { sx, sy, ex, ey } = state.pendingLinkCoords;
+    const start = canvasToPdf(sx, sy);
+    const end = canvasToPdf(ex, ey);
+
+    const x = Math.min(start.x, end.x);
+    const y = Math.min(start.y, end.y);
+    const w = Math.abs(end.x - start.x);
+    const h = Math.abs(end.y - start.y);
+
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    const linkAnnotation = state.pdfLibDoc.context.register(
+      state.pdfLibDoc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: [x, y, x + w, y + h],
+        Border: [0, 0, 0],
+        A: {
+          Type: 'Action',
+          S: 'URI',
+          URI: PDFLib.PDFString.of(url)
+        }
+      })
+    );
+
+    let annots = page.node.get(PDFLib.PDFName.of('Annots'));
+    if (!annots) {
+      annots = state.pdfLibDoc.context.newArray();
+      page.node.set(PDFLib.PDFName.of('Annots'), annots);
+    }
+    annots.push(linkAnnotation);
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes, false);
+    showToast('Hyperlink added successfully!', 'success');
+  } catch (err) {
+    console.error('[commitLink]', err);
+    showToast('Failed to create hyperlink.', 'error');
+  } finally {
+    setLoading(false);
+    closeLinkPrompt();
+    setTool('select');
+  }
+}
+
+btnLinkCancel.addEventListener('click', closeLinkPrompt);
+btnLinkSave.addEventListener('click', commitLink);
+linkUrlInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') commitLink();
+  if (e.key === 'Escape') closeLinkPrompt();
+});
+
+// â”€â”€ 2. Interactive Form Fields â”€â”€
+async function handleFormFieldClick(cx, cy) {
+  const tool = state.activeTool;
+  if (!state.isLoaded) return;
+
+  setLoading(true, 'Creating form field...');
+  try {
+    await pushToUndo();
+    const pdfPos = canvasToPdf(cx, cy);
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+    const form = state.pdfLibDoc.getForm();
+
+    const id = `${tool}_${Date.now()}`;
+
+    if (tool === 'form-text') {
+      const textField = form.createTextField(id);
+      textField.setText('');
+      textField.addToPage(page, {
+        x: pdfPos.x,
+        y: pdfPos.y - 10,
+        width: 120,
+        height: 20
+      });
+    } else if (tool === 'form-checkbox') {
+      const checkbox = form.createCheckBox(id);
+      checkbox.addToPage(page, {
+        x: pdfPos.x - 9,
+        y: pdfPos.y - 9,
+        width: 18,
+        height: 18
+      });
+    } else if (tool === 'form-dropdown') {
+      const dropdown = form.createDropdown(id);
+      dropdown.setOptions(['Select Option', 'Yes', 'No', 'N/A']);
+      dropdown.addToPage(page, {
+        x: pdfPos.x,
+        y: pdfPos.y - 10,
+        width: 100,
+        height: 20
+      });
+    }
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes, false);
+    showToast('Interactive Form Field added! âœ¨', 'success');
+  } catch (err) {
+    console.error('[formField]', err);
+    showToast('Failed to add form field.', 'error');
+  } finally {
+    setLoading(false);
+    setTool('select');
+  }
+}
+
+// â”€â”€ 3. Interactive Signature Tool â”€â”€
+const signatureModal = document.getElementById('signature-modal');
+const btnSigClose = document.getElementById('btn-sig-close');
+const sigCanvas = document.getElementById('sig-canvas');
+const btnSigDrawClear = document.getElementById('btn-sig-draw-clear');
+const sigTypeInput = document.getElementById('sig-type-input');
+const sigImageUpload = document.getElementById('sig-image-upload');
+const btnSigUploadSelect = document.getElementById('btn-sig-upload-select');
+const sigUploadPreview = document.getElementById('sig-upload-preview');
+const btnSigAdd = document.getElementById('btn-sig-add');
+
+let activeSigTab = 'draw';
+let activeSigFont = 'Pacifico';
+const sigCtx = sigCanvas.getContext('2d');
+let drawingSig = false;
+
+sigCtx.strokeStyle = '#000000';
+sigCtx.lineWidth = 3;
+sigCtx.lineCap = 'round';
+
+let selectedSigColor = '#000000';
+let sigLastPoint = null;
+let sigMidPoint = null;
+
+// Ink Color Picker listener wiring
+document.querySelectorAll('.sig-color-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.sig-color-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    selectedSigColor = btn.dataset.color;
+    sigCtx.strokeStyle = selectedSigColor;
+  });
+});
+
+sigCanvas.addEventListener('mousedown', e => {
+  drawingSig = true;
+  const rect = sigCanvas.getBoundingClientRect();
+  sigLastPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+  sigCtx.strokeStyle = selectedSigColor;
+  sigCtx.beginPath();
+  sigCtx.arc(sigLastPoint.x, sigLastPoint.y, sigCtx.lineWidth / 2, 0, Math.PI * 2);
+  sigCtx.fillStyle = sigCtx.strokeStyle;
+  sigCtx.fill();
+});
+
+sigCanvas.addEventListener('mousemove', e => {
+  if (!drawingSig) return;
+  const rect = sigCanvas.getBoundingClientRect();
+  const currentPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+  const midX = (sigLastPoint.x + currentPoint.x) / 2;
+  const midY = (sigLastPoint.y + currentPoint.y) / 2;
+  const currentMidPoint = { x: midX, y: midY };
+
+  sigCtx.strokeStyle = selectedSigColor;
+  if (sigMidPoint) {
+    sigCtx.beginPath();
+    sigCtx.moveTo(sigMidPoint.x, sigMidPoint.y);
+    sigCtx.quadraticCurveTo(sigLastPoint.x, sigLastPoint.y, currentMidPoint.x, currentMidPoint.y);
+    sigCtx.stroke();
+  } else {
+    sigCtx.beginPath();
+    sigCtx.moveTo(sigLastPoint.x, sigLastPoint.y);
+    sigCtx.lineTo(currentMidPoint.x, currentMidPoint.y);
+    sigCtx.stroke();
+  }
+
+  sigLastPoint = currentPoint;
+  sigMidPoint = currentMidPoint;
+});
+
+sigCanvas.addEventListener('mouseup', () => {
+  drawingSig = false;
+  sigLastPoint = null;
+  sigMidPoint = null;
+});
+sigCanvas.addEventListener('mouseleave', () => {
+  drawingSig = false;
+  sigLastPoint = null;
+  sigMidPoint = null;
+});
+
+sigCanvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  drawingSig = true;
+  const rect = sigCanvas.getBoundingClientRect();
+  const touch = e.touches[0];
+  sigLastPoint = { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
+
+  sigCtx.strokeStyle = selectedSigColor;
+  sigCtx.beginPath();
+  sigCtx.arc(sigLastPoint.x, sigLastPoint.y, sigCtx.lineWidth / 2, 0, Math.PI * 2);
+  sigCtx.fillStyle = sigCtx.strokeStyle;
+  sigCtx.fill();
+});
+
+sigCanvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!drawingSig) return;
+  const rect = sigCanvas.getBoundingClientRect();
+  const touch = e.touches[0];
+  const currentPoint = { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
+
+  const midX = (sigLastPoint.x + currentPoint.x) / 2;
+  const midY = (sigLastPoint.y + currentPoint.y) / 2;
+  const currentMidPoint = { x: midX, y: midY };
+
+  sigCtx.strokeStyle = selectedSigColor;
+  if (sigMidPoint) {
+    sigCtx.beginPath();
+    sigCtx.moveTo(sigMidPoint.x, sigMidPoint.y);
+    sigCtx.quadraticCurveTo(sigLastPoint.x, sigLastPoint.y, currentMidPoint.x, currentMidPoint.y);
+    sigCtx.stroke();
+  } else {
+    sigCtx.beginPath();
+    sigCtx.moveTo(sigLastPoint.x, sigLastPoint.y);
+    sigCtx.lineTo(currentMidPoint.x, currentMidPoint.y);
+    sigCtx.stroke();
+  }
+
+  sigLastPoint = currentPoint;
+  sigMidPoint = currentMidPoint;
+});
+
+sigCanvas.addEventListener('touchend', () => {
+  drawingSig = false;
+  sigLastPoint = null;
+  sigMidPoint = null;
+});
+
+btnSigDrawClear.addEventListener('click', resetSignatureCanvas);
+
+function resetSignatureCanvas() {
+  sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+  sigCtx.strokeStyle = selectedSigColor;
+}
+
+btnSigClose.addEventListener('click', () => {
+  signatureModal.style.display = 'none';
+  setTool('select');
+});
+
+document.querySelectorAll('.sig-tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.sig-tab-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected', 'false'); });
+    document.querySelectorAll('.sig-tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    btn.setAttribute('aria-selected', 'true');
+    activeSigTab = btn.dataset.sigTab;
+    document.getElementById(`sig-panel-${activeSigTab}`).classList.add('active');
+  });
+});
+
+document.querySelectorAll('.sig-font-option').forEach(opt => {
+  opt.addEventListener('click', () => {
+    document.querySelectorAll('.sig-font-option').forEach(o => o.classList.remove('active'));
+    opt.classList.add('active');
+    activeSigFont = opt.dataset.font;
+  });
+});
+
+sigTypeInput.addEventListener('input', () => {
+  const val = sigTypeInput.value || 'Name';
+  document.querySelectorAll('.sig-font-option').forEach(opt => {
+    opt.textContent = val;
+  });
+});
+
+btnSigUploadSelect.addEventListener('click', () => sigImageUpload.click());
+sigImageUpload.addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    sigUploadPreview.src = reader.result;
+    sigUploadPreview.style.display = 'block';
+  };
+  reader.readAsDataURL(file);
+});
+
+btnSigAdd.addEventListener('click', async () => {
+  let imgBase64 = '';
+
+  if (activeSigTab === 'draw') {
+    const blank = document.createElement('canvas');
+    blank.width = sigCanvas.width;
+    blank.height = sigCanvas.height;
+    if (sigCanvas.toDataURL() === blank.toDataURL()) {
+      showToast('Please draw a signature first.', 'warning');
+      return;
+    }
+    imgBase64 = sigCanvas.toDataURL('image/png');
+  } else if (activeSigTab === 'type') {
+    const text = sigTypeInput.value.trim();
+    if (!text) {
+      showToast('Please type a signature.', 'warning');
+      return;
+    }
+
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = 460;
+    tempCanvas.height = 200;
+    const tempCtx = tempCanvas.getContext('2d');
+    tempCtx.clearRect(0, 0, tempCanvas.width, tempCanvas.height);
+
+    tempCtx.fillStyle = selectedSigColor;
+    tempCtx.textAlign = 'center';
+    tempCtx.textBaseline = 'middle';
+
+    if (activeSigFont === 'Pacifico') {
+      tempCtx.font = '42px Pacifico';
+    } else if (activeSigFont === 'Caveat') {
+      tempCtx.font = '54px Caveat';
+    } else if (activeSigFont === 'Sacramento') {
+      tempCtx.font = '54px Sacramento';
+    } else if (activeSigFont === 'Alex Brush') {
+      tempCtx.font = '54px "Alex Brush"';
+    } else {
+      tempCtx.font = '54px Caveat';
+    }
+
+    tempCtx.fillText(text, tempCanvas.width / 2, tempCanvas.height / 2);
+    imgBase64 = tempCanvas.toDataURL('image/png');
+  } else if (activeSigTab === 'upload') {
+    if (!sigUploadPreview.src) {
+      showToast('Please select a signature image.', 'warning');
+      return;
+    }
+    imgBase64 = sigUploadPreview.src;
+  }
+
+  const base64Data = imgBase64.split(',')[1];
+  const binaryStr = atob(base64Data);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+
+  state.pendingSignature = {
+    bytes: bytes.buffer,
+    naturalW: 240,
+    naturalH: 100
+  };
+
+  signatureModal.style.display = 'none';
+  setTool('signature-stamp');
+  showToast('Signature loaded. Click on PDF page to place it.', 'info');
+});
+
+async function handleSignatureStamp(cx, cy) {
+  if (!state.pendingSignature) {
+    showToast('Signature not created.', 'warning');
+    return;
+  }
+
+  const cfg = getToolConfig();
+  setLoading(true, 'Stamping signatureâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    const { bytes, naturalW, naturalH } = state.pendingSignature;
+    const embeddedImg = await state.pdfLibDoc.embedPng(bytes);
+
+    const scaledW = naturalW * cfg.imgScale;
+    const scaledH = naturalH * cfg.imgScale;
+
+    const pdfPos = canvasToPdf(cx, cy);
+    const x = pdfPos.x - scaledW / 2;
+    const y = pdfPos.y - scaledH / 2;
+
+    page.drawImage(embeddedImg, {
+      x, y,
+      width: scaledW,
+      height: scaledH,
+      opacity: cfg.opacity
+    });
+
+    const bytes2 = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes2, false);
+    showToast('Signature stamped! âœï¸', 'success');
+  } catch (err) {
+    console.error('[signatureStamp]', err);
+    showToast('Failed to stamp signature.', 'error');
+  } finally {
+    setLoading(false);
+    setTool('select');
+  }
+}
+
+// â”€â”€ 4. Watermarks & Page Numbers â”€â”€
+const watermarkText = document.getElementById('watermark-text');
+const watermarkSize = document.getElementById('watermark-size');
+const watermarkColor = document.getElementById('watermark-color');
+const watermarkOpacity = document.getElementById('watermark-opacity');
+
+const pgnumPos = document.getElementById('pgnum-pos');
+const pgnumSize = document.getElementById('pgnum-size');
+const pgnumColor = document.getElementById('pgnum-color');
+
+btnApplyWatermark.addEventListener('click', async () => {
+  const text = watermarkText.value.trim() || 'CONFIDENTIAL';
+  const size = parseInt(watermarkSize.value, 10) || 48;
+  const color = hexToRgb(watermarkColor.value);
+  const opacity = (parseInt(watermarkOpacity.value, 10) || 20) / 100;
+
+  if (!state.isLoaded) return;
+  setLoading(true, 'Applying watermarkâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const font = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+
+    for (const page of pages) {
+      const { width, height } = page.getSize();
+      page.drawText(text, {
+        x: width / 2 - (text.length * size * 0.3),
+        y: height / 2,
+        size,
+        font,
+        color,
+        opacity,
+        rotate: PDFLib.degrees(45)
+      });
+    }
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes, false);
+    showToast('Watermark applied to all pages!', 'success');
+  } catch (err) {
+    console.error('[watermark]', err);
+    showToast('Failed to apply watermark.', 'error');
+  } finally {
+    setLoading(false);
+  }
+});
+
+btnApplyPgnumbers.addEventListener('click', async () => {
+  const pos = pgnumPos.value;
+  const size = parseInt(pgnumSize.value, 10) || 12;
+  const color = hexToRgb(pgnumColor.value);
+
+  if (!state.isLoaded) return;
+  setLoading(true, 'Applying page numbersâ€¦');
+  try {
+    await pushToUndo();
+    const pages = state.pdfLibDoc.getPages();
+    const font = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+
+    let index = 1;
+    for (const page of pages) {
+      const { width, height } = page.getSize();
+      const text = `Page ${index} of ${pages.length}`;
+
+      let x = 30;
+      let y = 30;
+
+      if (pos.includes('top')) {
+        y = height - 30;
+      }
+
+      if (pos.includes('center')) {
+        x = width / 2 - (text.length * size * 0.25);
+      } else if (pos.includes('right')) {
+        x = width - 110;
+      }
+
+      page.drawText(text, {
+        x, y,
+        size,
+        font,
+        color
+      });
+      index++;
+    }
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes, false);
+    showToast('Page numbers applied successfully!', 'success');
+  } catch (err) {
+    console.error('[pageNumbers]', err);
+    showToast('Failed to apply page numbers.', 'error');
+  } finally {
+    setLoading(false);
+  }
+});
+
+// â”€â”€ 5. Merge PDF â”€â”€
+btnMergePdf.addEventListener('click', () => {
+  pdfMergeUpload.click();
+});
+
+pdfMergeUpload.addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (!isValidPdf(file)) {
+    showToast('Please select a valid PDF file.', 'error');
+    return;
+  }
+
+  setLoading(true, 'Merging PDFsâ€¦');
+  try {
+    await pushToUndo();
+    const otherBytes = new Uint8Array(await file.arrayBuffer());
+    const otherDoc = await PDFLib.PDFDocument.load(otherBytes, { ignoreEncryption: true });
+
+    const copiedPages = await state.pdfLibDoc.copyPages(otherDoc, otherDoc.getPageIndices());
+    copiedPages.forEach(page => {
+      state.pdfLibDoc.addPage(page);
+    });
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    await loadPdfFromBytes(bytes, false);
+    showToast(`Merged pages from "${file.name}"!`, 'success');
+  } catch (err) {
+    console.error('[merge]', err);
+    showToast('Failed to merge PDF files.', 'error');
+  } finally {
+    setLoading(false);
+    pdfMergeUpload.value = '';
+  }
+});
+
+// â”€â”€ 6. Edit Existing Text â”€â”€
+async function renderTextLayer(page) {
+  if (!textLayerDiv) return;
+  textLayerDiv.innerHTML = '';
+
+  try {
+    const textContent = await page.getTextContent();
+    const viewport = page.getViewport({ scale: state.zoom });
+
+    textLayerDiv.style.width = `${viewport.width}px`;
+    textLayerDiv.style.height = `${viewport.height}px`;
+
+    textContent.items.forEach(item => {
+      if (!item.str.trim()) return;
+
+      const tx = item.transform[4];
+      const ty = item.transform[5];
+      const fontHeight = item.transform[3];
+
+      const canvasPos = pdfToCanvas(tx, ty);
+
+      const div = document.createElement('div');
+      div.className = 'text-item';
+      div.textContent = item.str;
+      div.style.left = `${canvasPos.x}px`;
+      div.style.top = `${canvasPos.y - (fontHeight * state.zoom)}px`;
+      div.style.fontSize = `${fontHeight * state.zoom}px`;
+      div.style.width = `${item.width * state.zoom}px`;
+      div.style.height = `${fontHeight * state.zoom}px`;
+
+      div.dataset.pdfX = tx;
+      div.dataset.pdfY = ty;
+      div.dataset.pdfW = item.width;
+      div.dataset.pdfH = fontHeight;
+      div.dataset.originalText = item.str;
+
+      div.addEventListener('click', e => {
+        if (state.activeTool !== 'edit-text') return;
+        e.stopPropagation();
+        startEditingTextItem(div);
+      });
+
+      textLayerDiv.appendChild(div);
+    });
+  } catch (err) {
+    console.error('[renderTextLayer]', err);
+  }
+}
+
+function startEditingTextItem(div) {
+  if (div.getAttribute('contenteditable') === 'true') return;
+
+  state.activeEditingTextItem = div;
+
+  // 1. Get current color (fallback to black)
+  const currentColor = div.dataset.pdfColor || '#000000';
+
+  // 2. Sync toolbar colors to the current text color
+  toptColor.value = currentColor;
+  if (flTextColor) flTextColor.value = currentColor;
+
+  // Apply focused edit styling
+  div.style.setProperty('--edit-color', currentColor);
+  div.style.color = currentColor;
+  div.style.backgroundColor = '#ffffff'; // Cover the canvas text underneath
+
+  // 3. Keep original size / reflect it on toolbar
+  const currentSize = parseFloat(div.dataset.pdfH) || 12;
+  toptFontsize.value = Math.round(currentSize);
+  if (flFontVal) flFontVal.textContent = Math.round(currentSize);
+
+  div.style.fontSize = `${currentSize * state.zoom}px`;
+  div.style.height = `${currentSize * state.zoom}px`;
+  div.dataset.pdfH = currentSize;
+
+  div.setAttribute('contenteditable', 'true');
+  div.focus();
+
+  const range = document.createRange();
+  range.selectNodeContents(div);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  // Position and show the floating edit toolbar near the text item
+  if (flEditToolbar) {
+    const rect = div.getBoundingClientRect();
+    const wrapperRect = canvasWrapper.getBoundingClientRect();
+    const leftPos = rect.left - wrapperRect.left + canvasWrapper.scrollLeft;
+    const topPos = rect.top - wrapperRect.top + canvasWrapper.scrollTop - 40; // 40px above the text item
+
+    flEditToolbar.style.left = `${Math.max(0, leftPos)}px`;
+    flEditToolbar.style.top = `${Math.max(0, topPos)}px`;
+    flEditToolbar.style.display = 'flex';
+  }
+
+  const handleFinish = async () => {
+    div.removeAttribute('contenteditable');
+
+    // Hide the floating edit toolbar
+    if (flEditToolbar) flEditToolbar.style.display = 'none';
+
+    state.activeEditingTextItem = null;
+
+    // Reset temporary styles
+    div.style.color = '';
+    div.style.backgroundColor = '';
+
+    const originalText = div.dataset.originalText;
+    const newText = div.textContent.trim();
+    console.log('[handleFinish] originalText:', originalText, 'newText:', newText);
+
+    if (newText && newText !== originalText) {
+      await commitTextEdit(div, newText);
+    } else {
+      console.log('[handleFinish] Text unchanged or empty. originalText restored.');
+      div.textContent = originalText;
+    }
+  };
+
+  div.addEventListener('blur', handleFinish, { once: true });
+  div.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      div.blur();
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      div.textContent = div.dataset.originalText;
+      div.blur();
+    }
+  });
+}
+
+async function commitTextEdit(div, newText) {
+  setLoading(true, 'Updating textâ€¦');
+  try {
+    await pushToUndo();
+
+    const x = parseFloat(div.dataset.pdfX);
+    const y = parseFloat(div.dataset.pdfY);
+    const w = parseFloat(div.dataset.pdfW);
+    const h = parseFloat(div.dataset.pdfH);
+    console.log('[commitTextEdit] params - x:', x, 'y:', y, 'w:', w, 'h:', h, 'newText:', newText);
+    if (isNaN(x) || isNaN(y) || isNaN(w) || isNaN(h)) {
+      throw new Error(`NaN value detected in text coordinates: x=${x}, y=${y}, w=${w}, h=${h}`);
+    }
+
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    page.drawRectangle({
+      x: x - 1,
+      y: y - 2,
+      width: w + 2.5,
+      height: h + 3.5,
+      color: PDFLib.rgb(1, 1, 1),
+      borderWidth: 0
+    });
+
+    // Determine font depending on whether Hindi characters are present
+    const containsHindi = /[\u0900-\u097F]/.test(newText);
+    let font;
+
+    if (containsHindi) {
+      if (!state.embeddedDevanagariFont) {
+        // Load Devanagari font from CDN (TTF)
+        const resp = await fetch('https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf');
+        const fontBytes = await resp.arrayBuffer();
+        state.embeddedDevanagariFont = await state.pdfLibDoc.embedFont(new Uint8Array(fontBytes));
+      }
+      font = state.embeddedDevanagariFont;
+    } else {
+      if (!state.embeddedFont) {
+        state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+      }
+      font = state.embeddedFont;
+    }
+
+    // Retrieve color from div dataset (preserve or match attributes)
+    const finalColor = div.dataset.pdfColor || '#000000';
+
+    page.drawText(newText, {
+      x: x,
+      y: y,
+      size: h,
+      font: font,
+      color: hexToRgb(finalColor),
+    });
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Text updated successfully! âœ¨', 'success');
+  } catch (err) {
+    console.error('[commitTextEdit]', err);
+    showToast('Failed to update text.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+function pdfToCanvas(pdfX, pdfY) {
+  return {
+    x: pdfX * state.zoom,
+    y: (state.currentPageSize.height - pdfY) * state.zoom,
+  };
+}
+
+function wireFloatingWidget() {
+  if (!floatingWidgetNav) return;
+
+  floatPrev.addEventListener('click', () => goToPage(state.currentPage - 1));
+  floatNext.addEventListener('click', () => goToPage(state.currentPage + 1));
+
+  floatPageInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') goToPage(floatPageInput.value);
+  });
+  floatPageInput.addEventListener('blur', () => goToPage(floatPageInput.value));
+
+  floatZoomOut.addEventListener('click', async () => {
+    if (!state.isLoaded) return;
+    state.zoom = Math.max(state.zoom - ZOOM_STEP, ZOOM_MIN);
+    updateZoomLabel(); await renderPage(state.currentPage);
+  });
+
+  floatZoomIn.addEventListener('click', async () => {
+    if (!state.isLoaded) return;
+    state.zoom = Math.min(state.zoom + ZOOM_STEP, ZOOM_MAX);
+    updateZoomLabel(); await renderPage(state.currentPage);
+  });
+
+  floatFitWidth.addEventListener('click', async () => {
+    if (!state.isLoaded) return;
+    const page = await state.pdfJsDoc.getPage(state.currentPage);
+    const vp1 = page.getViewport({ scale: 1 });
+    state.zoom = Math.min(Math.max((canvasArea.clientWidth - 48) / vp1.width, ZOOM_MIN), ZOOM_MAX);
+    updateZoomLabel(); await renderPage(state.currentPage);
+  });
+
+  floatInvert.addEventListener('click', () => {
+    const wrapper = document.getElementById('canvas-wrapper');
+    if (wrapper) {
+      const isInverted = wrapper.classList.toggle('dark-mode-invert');
+      floatInvert.innerHTML = isInverted ? '<i class="bi bi-sun"></i>' : '<i class="bi bi-moon-stars"></i>';
+      floatInvert.title = isInverted ? 'Toggle Day Mode' : 'Toggle Night Mode (Smart Invert)';
+      showToast(isInverted ? 'Night Mode activated' : 'Day Mode activated', 'info', 1500);
+    }
+  });
+}
+
+/* ================================================================
+   SECTION 23 â€” INITIALISATION
+================================================================ */
+(function init() {
+  // Overwrite toolbtn click to handle Sign button explicitly
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    btn.replaceWith(btn.cloneNode(true)); // remove previous listener
+  });
+
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.id === 'btn-sign') {
+        signatureModal.style.display = 'flex';
+        resetSignatureCanvas();
+        return;
+      }
+      setTool(btn.dataset.tool);
+    });
+  });
+
+  updateButtonStates();
+  updateHistoryButtons();
+  updateZoomLabel();
+  wireFloatingWidget();
+  setTool('select');
+  console.log('[PDF Editor Pro v4] Ready âœ”');
+})();
+
