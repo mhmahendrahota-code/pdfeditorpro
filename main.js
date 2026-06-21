@@ -16,6 +16,14 @@ function createWindow() {
   win.setMenuBarVisibility(false);
 
   win.loadFile('index.html');
+
+  // Open the DevTools to debug script/resource errors
+  // win.webContents.openDevTools();
+
+  // Redirect console messages to terminal stdout
+  win.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    console.log(`[Renderer Console] ${message} (Line ${line} of ${path.basename(sourceId)})`);
+  });
 }
 
 app.whenReady().then(() => {

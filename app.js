@@ -39,6 +39,23 @@ const loadingOverlay = document.getElementById('loading-overlay');
 const loadingText = document.getElementById('loading-text');
 const toastContainer = document.getElementById('toast-container');
 
+// Welcome Dashboard DOM References
+const dbUploadCard = document.getElementById('db-upload-card');
+const dbBtnOcr = document.getElementById('db-btn-ocr');
+const dbBtnConvert = document.getElementById('db-btn-convert');
+const dbBtnMerge = document.getElementById('db-btn-merge');
+const dbBtnBlank = document.getElementById('db-btn-blank');
+const dbOcrUpload = document.getElementById('db-ocr-upload');
+
+// Text Search DOM References
+const btnSearchToggle = document.getElementById('btn-search-toggle');
+const searchWidget = document.getElementById('search-widget');
+const searchInput = document.getElementById('search-input');
+const searchResultsCount = document.getElementById('search-results-count');
+const btnSearchPrev = document.getElementById('btn-search-prev');
+const btnSearchNext = document.getElementById('btn-search-next');
+const btnSearchClose = document.getElementById('btn-search-close');
+
 // Sidebar Toggle & Floating Navigation Widget DOM References
 const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
 const floatingWidgetNav = document.getElementById('floating-widget-nav');
@@ -120,6 +137,7 @@ const btnUndo = document.getElementById('btn-undo');
 const btnRedo = document.getElementById('btn-redo');
 const btnDownload = document.getElementById('btn-download');
 const btnPrint = document.getElementById('btn-print');
+const btnHome = document.getElementById('btn-home');
 
 // Sidebar â€” Files tab
 const btnOpenSidebar = document.getElementById('btn-open-sidebar');
@@ -175,6 +193,21 @@ const pdfMergeUpload = document.getElementById('pdf-merge-upload');
 const btnApplyWatermark = document.getElementById('btn-apply-watermark');
 const btnApplyPgnumbers = document.getElementById('btn-apply-pgnumbers');
 
+// OCR Elements
+const btnOcrPage = document.getElementById('btn-ocr-page');
+const btnOcrDoc = document.getElementById('btn-ocr-doc');
+const ocrLangSelect = document.getElementById('ocr-lang');
+const ocrProgressContainer = document.getElementById('ocr-progress-container');
+const ocrProgressLabel = document.getElementById('ocr-progress-label');
+const ocrProgressPct = document.getElementById('ocr-progress-pct');
+const ocrProgressBar = document.getElementById('ocr-progress-bar');
+
+// Convert & Create Elements
+const btnCreateBlank = document.getElementById('btn-create-blank');
+const btnConvertImage = document.getElementById('btn-convert-image');
+const convertImgUpload = document.getElementById('convert-img-upload');
+const btnExportPageImg = document.getElementById('btn-export-page-img');
+
 /* ================================================================
    SECTION 2 â€” APPLICATION STATE
  ================================================================ */
@@ -206,6 +239,10 @@ const state = {
   pendingLinkCoords: null, // { sx, sy, ex, ey }
   activeEditingTextItem: null, // currently focused text item for editing
   embeddedDevanagariFont: null, // custom Hindi font
+  searchQuery: '',
+  searchResults: [],
+  currentMatchIndex: -1,
+  cachedPageTexts: null,
 };
 
 /* ================================================================
@@ -299,8 +336,13 @@ function updateButtonStates() {
   [btnDownload, btnPrint, btnClosePdf, sbDownload, sbPrint,
     btnZoomIn, btnZoomOut, btnFitWidth, btnPrev, btnNext,
     pageInput, btnRotateCW, btnRotateCCW, btnDeletePage,
-    btnMergePdf, btnApplyWatermark, btnApplyPgnumbers,
+    btnMergePdf, btnApplyWatermark, btnApplyPgnumbers, btnOcrPage, btnOcrDoc,
+    btnExportPageImg, btnSearchToggle,
   ].forEach(el => { if (el) el.disabled = off; });
+
+  if (btnHome) {
+    btnHome.style.display = state.isLoaded ? 'inline-flex' : 'none';
+  }
 }
 
 /* ================================================================
@@ -493,6 +535,7 @@ const _fs      = require('fs');
 const _os      = require('os');
 const _path    = require('path');
 const _fontkit = require('@pdf-lib/fontkit');
+const Tesseract = require('./libs/tesseract.min.js');
 const _TEMP_PDF = _path.join(_os.tmpdir(), 'pdfeditor_preview.pdf');
 
 /**
@@ -503,6 +546,7 @@ const _TEMP_PDF = _path.join(_os.tmpdir(), 'pdfeditor_preview.pdf');
  */
 async function loadPdfFromBytes(bytes, resetPage = true) {
   try {
+    state.cachedPageTexts = null;
     // ── 1. Load into pdf-lib for editing ──────────────────────────────────
     state.pdfLibDoc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
     state.pdfLibDoc.registerFontkit(_fontkit);
@@ -546,9 +590,44 @@ async function loadPdfFromBytes(bytes, resetPage = true) {
     // Rebuild thumbnail strip asynchronously
     buildThumbnails();
 
+    // Welcome Dashboard post-load hooks
+    if (state.pendingMergeAfterLoad) {
+      state.pendingMergeAfterLoad = false;
+      setTimeout(() => {
+        showToast('First PDF loaded. Choose the second PDF to merge...', 'info');
+        if (pdfMergeUpload) pdfMergeUpload.click();
+      }, 600);
+    } else if (state.pendingOcrAfterLoad) {
+      state.pendingOcrAfterLoad = false;
+      setTimeout(() => {
+        const ocrCollapsible = document.getElementById('ocr-details-sidebar');
+        if (ocrCollapsible) {
+          ocrCollapsible.classList.add('open');
+          ocrCollapsible.scrollIntoView({ behavior: 'smooth' });
+          ocrCollapsible.classList.add('flash-highlight');
+          setTimeout(() => ocrCollapsible.classList.remove('flash-highlight'), 3000);
+        }
+        showToast('PDF loaded. Select OCR language and click "OCR Current Page" or "OCR Entire Document" in the sidebar.', 'info');
+      }, 600);
+    } else if (state.pendingOcrImageAfterLoad) {
+      state.pendingOcrImageAfterLoad = false;
+      setTimeout(() => {
+        const ocrCollapsible = document.getElementById('ocr-details-sidebar');
+        if (ocrCollapsible) {
+          ocrCollapsible.classList.add('open');
+          ocrCollapsible.scrollIntoView({ behavior: 'smooth' });
+          ocrCollapsible.classList.add('flash-highlight');
+          setTimeout(() => ocrCollapsible.classList.remove('flash-highlight'), 3000);
+        }
+        showToast('Image loaded. Running OCR text recognition...', 'info');
+        if (btnOcrPage) btnOcrPage.click();
+      }, 600);
+    }
+
   } catch (err) {
     console.error('[loadPdfFromBytes]', err);
     showToast('Could not parse PDF.', 'error');
+    closePdf(false);
   }
 }
 
@@ -681,7 +760,7 @@ async function renderThumbnail(pageNum, canvasEl) {
 ================================================================ */
 async function handleFileSelected(file) {
   if (!isValidPdf(file)) { showToast('Please select a valid .pdf file.', 'error'); return; }
-  setLoading(true, 'Loading PDFâ€¦');
+  setLoading(true, 'Loading PDF…');
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     state.fileName = file.name;
@@ -698,25 +777,32 @@ async function handleFileSelected(file) {
 
     await loadPdfFromBytes(bytes, true);
     showToast(`"${file.name}" loaded.`, 'success');
-  } catch (err) { showToast('Failed to read file.', 'error'); }
+  } catch (err) {
+    showToast('Failed to read file.', 'error');
+    closePdf(false);
+  }
   finally { setLoading(false); pdfUploadInput.value = ''; }
 }
 
-function closePdf() {
+function closePdf(showToastMessage = true) {
   if (state.pdfJsDoc) state.pdfJsDoc.destroy();
   Object.assign(state, {
     pdfLibDoc: null, pdfJsDoc: null, embeddedFont: null,
     currentPage: 1, totalPages: 0, isLoaded: false,
     fileName: 'document.pdf', pendingImage: null,
+    pendingMergeAfterLoad: false, pendingOcrAfterLoad: false, pendingOcrImageAfterLoad: false,
+    searchQuery: '', searchResults: [], currentMatchIndex: -1, cachedPageTexts: null,
   });
+  if (searchWidget) searchWidget.style.display = 'none';
+  if (searchInput) searchInput.value = '';
   history.undoStack = [];
   history.redoStack = [];
 
   fileNameDisplay.textContent = 'No file loaded';
   fileNameDisplay.classList.remove('loaded');
-  pageInfoDisplay.textContent = 'â€”';
+  pageInfoDisplay.textContent = '—';
   pageInput.value = 1;
-  statPage.textContent = 'â€”';
+  statPage.textContent = '—';
 
   if (floatingWidgetNav) floatingWidgetNav.style.display = 'none';
 
@@ -732,7 +818,7 @@ function closePdf() {
   cancelFloatingText();
   updateButtonStates();
   updateHistoryButtons();
-  showToast('PDF closed.', 'info');
+  if (showToastMessage) showToast('PDF closed.', 'info');
 }
 
 // File input wiring
@@ -740,7 +826,123 @@ pdfUploadInput.addEventListener('change', e => { const f = e.target.files?.[0]; 
 btnOpenTopbar.addEventListener('click', () => pdfUploadInput.click());
 btnOpenSidebar.addEventListener('click', () => pdfUploadInput.click());
 btnOpenDrop.addEventListener('click', () => pdfUploadInput.click());
-btnClosePdf.addEventListener('click', closePdf);
+btnClosePdf.addEventListener('click', () => closePdf());
+if (btnHome) {
+  btnHome.addEventListener('click', () => closePdf());
+}
+
+// Welcome Dashboard Event Wiring
+if (dbUploadCard) {
+  dbUploadCard.addEventListener('click', () => pdfUploadInput.click());
+  dbUploadCard.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      pdfUploadInput.click();
+    }
+  });
+}
+
+if (dbBtnBlank) {
+  dbBtnBlank.addEventListener('click', () => {
+    if (btnCreateBlank) btnCreateBlank.click();
+  });
+  dbBtnBlank.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (btnCreateBlank) btnCreateBlank.click();
+    }
+  });
+}
+
+if (dbBtnConvert) {
+  dbBtnConvert.addEventListener('click', () => {
+    if (btnConvertImage) btnConvertImage.click();
+  });
+  dbBtnConvert.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (btnConvertImage) btnConvertImage.click();
+    }
+  });
+}
+
+if (dbBtnMerge) {
+  dbBtnMerge.addEventListener('click', () => {
+    state.pendingMergeAfterLoad = true;
+    pdfUploadInput.click();
+  });
+  dbBtnMerge.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      state.pendingMergeAfterLoad = true;
+      pdfUploadInput.click();
+    }
+  });
+}
+
+if (dbBtnOcr) {
+  dbBtnOcr.addEventListener('click', () => {
+    if (dbOcrUpload) dbOcrUpload.click();
+  });
+  dbBtnOcr.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (dbOcrUpload) dbOcrUpload.click();
+    }
+  });
+}
+
+if (dbOcrUpload) {
+  dbOcrUpload.addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    
+    // Check file type
+    const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const isImage = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+    
+    if (!isPDF && !isImage) {
+      showToast('Please select a valid PDF file or image (PNG/JPG/WebP).', 'error');
+      dbOcrUpload.value = '';
+      return;
+    }
+    
+    if (isPDF) {
+      state.pendingOcrAfterLoad = true;
+      handleFileSelected(file);
+      dbOcrUpload.value = '';
+    } else {
+      // It's an image
+      setLoading(true, 'Converting image to PDF for OCR...');
+      try {
+        state.pendingOcrImageAfterLoad = true;
+        const savedBytes = await convertImageFileToPdfBytes(file);
+        
+        state.fileName = file.name.replace(/\.[^/.]+$/, "") + '.pdf';
+        fileNameDisplay.textContent = state.fileName;
+        fileNameDisplay.classList.add('loaded');
+
+        history.undoStack = [];
+        history.redoStack = [];
+
+        dropZone.style.display = 'none';
+        canvasWrapper.style.display = 'block';
+        pdfCanvas.style.display = 'block';
+        overlayCanvas.style.display = 'block';
+
+        await loadPdfFromBytes(savedBytes, true);
+        showToast('Image converted to PDF successfully! Running OCR...', 'success');
+      } catch (err) {
+        console.error('[DashboardImageOCR]', err);
+        showToast('Failed to convert image for OCR.', 'error');
+        state.pendingOcrImageAfterLoad = false;
+      } finally {
+        setLoading(false);
+        dbOcrUpload.value = '';
+      }
+    }
+  });
+}
 
 // Collapsible Sidebar handler
 function toggleSidebar() {
@@ -753,6 +955,14 @@ function toggleSidebar() {
 if (btnToggleSidebar) {
   btnToggleSidebar.addEventListener('click', toggleSidebar);
 }
+
+// Sidebar Accordion Collapsible toggling
+document.querySelectorAll('.sb-details-summary').forEach(summary => {
+  summary.addEventListener('click', () => {
+    const parent = summary.parentElement;
+    if (parent) parent.classList.toggle('open');
+  });
+});
 
 // Drag and drop
 function handleDrop(e) {
@@ -1231,6 +1441,15 @@ function handleTextToolClick(cx, cy) {
   flEditToolbar.style.display = 'flex';
 }
 
+async function getDevanagariFont() {
+  if (!state.embeddedDevanagariFont) {
+    const fontPath = _path.join(__dirname, 'libs/fonts/NotoSansDevanagari-Regular.ttf');
+    const fontBytes = _fs.readFileSync(fontPath);
+    state.embeddedDevanagariFont = await state.pdfLibDoc.embedFont(new Uint8Array(fontBytes));
+  }
+  return state.embeddedDevanagariFont;
+}
+
 async function commitText() {
   const text = floatingTextBox.value.trim();
   cancelFloatingText();
@@ -1247,13 +1466,7 @@ async function commitText() {
     const { width } = page.getSize();
 
     if (containsHindi) {
-      if (!state.embeddedDevanagariFont) {
-        // Load Devanagari font from CDN (TTF)
-        const resp = await fetch('https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf');
-        const fontBytes = await resp.arrayBuffer();
-        state.embeddedDevanagariFont = await state.pdfLibDoc.embedFont(new Uint8Array(fontBytes));
-      }
-      var font = state.embeddedDevanagariFont;
+      var font = await getDevanagariFont();
     } else {
       if (!state.embeddedFont) {
         state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
@@ -1456,6 +1669,15 @@ document.addEventListener('keydown', async e => {
   if (e.ctrlKey && e.key.toLowerCase() === 'b') {
     e.preventDefault();
     toggleSidebar();
+    return;
+  }
+
+  // Ctrl+F search toggle
+  if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    if (!btnSearchToggle.disabled) {
+      btnSearchToggle.click();
+    }
     return;
   }
 
@@ -2090,7 +2312,7 @@ async function renderTextLayer(page) {
     textLayerDiv.style.width = `${viewport.width}px`;
     textLayerDiv.style.height = `${viewport.height}px`;
 
-    textContent.items.forEach(item => {
+    textContent.items.forEach((item, idx) => {
       if (!item.str.trim()) return;
 
       const tx = item.transform[4];
@@ -2113,6 +2335,7 @@ async function renderTextLayer(page) {
       div.dataset.pdfW = item.width;
       div.dataset.pdfH = fontHeight;
       div.dataset.originalText = item.str;
+      div.dataset.itemIndex = idx;
 
       div.addEventListener('click', e => {
         if (state.activeTool !== 'edit-text') return;
@@ -2124,6 +2347,8 @@ async function renderTextLayer(page) {
     });
   } catch (err) {
     console.error('[renderTextLayer]', err);
+  } finally {
+    renderSearchHighlights();
   }
 }
 
@@ -2143,6 +2368,8 @@ function startEditingTextItem(div) {
   div.style.setProperty('--edit-color', currentColor);
   div.style.color = currentColor;
   div.style.backgroundColor = '#ffffff'; // Cover the canvas text underneath
+  div.style.whiteSpace = 'pre-wrap';
+  div.style.wordBreak = 'break-word';
 
   // 3. Keep original size / reflect it on toolbar
   const currentSize = parseFloat(div.dataset.pdfH) || 12;
@@ -2150,7 +2377,8 @@ function startEditingTextItem(div) {
   if (flFontVal) flFontVal.textContent = Math.round(currentSize);
 
   div.style.fontSize = `${currentSize * state.zoom}px`;
-  div.style.height = `${currentSize * state.zoom}px`;
+  div.style.minHeight = `${currentSize * state.zoom}px`;
+  div.style.height = 'auto';
   div.dataset.pdfH = currentSize;
 
   div.setAttribute('contenteditable', 'true');
@@ -2185,9 +2413,13 @@ function startEditingTextItem(div) {
     // Reset temporary styles
     div.style.color = '';
     div.style.backgroundColor = '';
+    div.style.whiteSpace = '';
+    div.style.wordBreak = '';
+    div.style.minHeight = '';
+    div.style.height = `${parseFloat(div.dataset.pdfH) * state.zoom}px`;
 
     const originalText = div.dataset.originalText;
-    const newText = div.textContent.trim();
+    const newText = div.innerText.trim();
     console.log('[handleFinish] originalText:', originalText, 'newText:', newText);
 
     if (newText && newText !== originalText) {
@@ -2200,7 +2432,7 @@ function startEditingTextItem(div) {
 
   div.addEventListener('blur', handleFinish, { once: true });
   div.addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && e.ctrlKey) {
       e.preventDefault();
       div.blur();
     }
@@ -2210,6 +2442,38 @@ function startEditingTextItem(div) {
       div.blur();
     }
   });
+}
+
+/**
+ * Wraps text into lines that fit within a maximum width.
+ * Uses font.widthOfTextAtSize to accurately measure text width.
+ */
+function wrapText(text, maxWidth, font, fontSize) {
+  const paragraphs = text.split('\n');
+  const lines = [];
+
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/);
+    let currentLine = '';
+
+    for (const word of words) {
+      if (!word) continue;
+      const testLine = currentLine ? currentLine + ' ' + word : word;
+      const testWidth = font.widthOfTextAtSize(testLine, fontSize);
+
+      if (testWidth > maxWidth && currentLine) {
+        lines.push(currentLine);
+        currentLine = word;
+      } else {
+        currentLine = testLine;
+      }
+    }
+    if (currentLine) {
+      lines.push(currentLine);
+    }
+  }
+
+  return lines.length > 0 ? lines : [''];
 }
 
 async function commitTextEdit(div, newText) {
@@ -2229,27 +2493,12 @@ async function commitTextEdit(div, newText) {
     const pages = state.pdfLibDoc.getPages();
     const page = pages[state.currentPage - 1];
 
-    page.drawRectangle({
-      x: x - 1,
-      y: y - 2,
-      width: w + 2.5,
-      height: h + 3.5,
-      color: PDFLib.rgb(1, 1, 1),
-      borderWidth: 0
-    });
-
     // Determine font depending on whether Hindi characters are present
     const containsHindi = /[\u0900-\u097F]/.test(newText);
     let font;
 
     if (containsHindi) {
-      if (!state.embeddedDevanagariFont) {
-        // Load Devanagari font from CDN (TTF)
-        const resp = await fetch('https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf');
-        const fontBytes = await resp.arrayBuffer();
-        state.embeddedDevanagariFont = await state.pdfLibDoc.embedFont(new Uint8Array(fontBytes));
-      }
-      font = state.embeddedDevanagariFont;
+      font = await getDevanagariFont();
     } else {
       if (!state.embeddedFont) {
         state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
@@ -2257,15 +2506,38 @@ async function commitTextEdit(div, newText) {
       font = state.embeddedFont;
     }
 
+    // Wrap the text to the width of the box
+    const fontSize = h;
+    const lines = wrapText(newText, w, font, fontSize);
+    const lineSpacing = fontSize * 1.25;
+
+    // Whiteout the region covering the old text and any new wrapped lines
+    const rectHeight = h + (lines.length - 1) * lineSpacing + 3.5;
+    const rectY = y - (lines.length - 1) * lineSpacing - 2;
+
+    page.drawRectangle({
+      x: x - 1,
+      y: rectY,
+      width: w + 2.5,
+      height: rectHeight,
+      color: PDFLib.rgb(1, 1, 1),
+      borderWidth: 0
+    });
+
     // Retrieve color from div dataset (preserve or match attributes)
     const finalColor = div.dataset.pdfColor || '#000000';
+    const parsedColor = hexToRgb(finalColor);
 
-    page.drawText(newText, {
-      x: x,
-      y: y,
-      size: h,
-      font: font,
-      color: hexToRgb(finalColor),
+    // Draw each line sequentially downwards in PDF space (decreasing Y)
+    lines.forEach((line, index) => {
+      const lineY = y - index * lineSpacing;
+      page.drawText(line, {
+        x: x,
+        y: lineY,
+        size: fontSize,
+        font: font,
+        color: parsedColor,
+      });
     });
 
     const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
@@ -2280,11 +2552,612 @@ async function commitTextEdit(div, newText) {
   }
 }
 
+/* ================================================================
+   SECTION 22.1 — OCR (Scan to Text)
+ ================================================================ */
+let tesseractWorker = null;
+
+async function initTesseractWorker(lang) {
+  if (tesseractWorker) {
+    if (tesseractWorker.lang === lang) {
+      return tesseractWorker;
+    }
+    await tesseractWorker.terminate();
+    tesseractWorker = null;
+  }
+
+  ocrProgressContainer.style.display = 'block';
+  ocrProgressLabel.textContent = 'Initializing OCR Engine...';
+  ocrProgressPct.textContent = '0%';
+  ocrProgressBar.style.width = '0%';
+
+  const worker = await Tesseract.createWorker(lang, 1, {
+    logger: m => {
+      if (m.status === 'recognizing text') {
+        const progress = Math.round(m.progress * 100);
+        if (state.ocrCurrentPage && state.ocrTotalPages) {
+          const p = state.ocrCurrentPage;
+          const total = state.ocrTotalPages;
+          const overall = Math.round(((p - 1) / total) * 100 + (progress / total));
+          ocrProgressLabel.textContent = `Page ${p} of ${total}: Recognizing (${progress}%)...`;
+          ocrProgressPct.textContent = `${overall}%`;
+          ocrProgressBar.style.width = `${overall}%`;
+        } else {
+          ocrProgressLabel.textContent = 'Recognizing text...';
+          ocrProgressPct.textContent = `${progress}%`;
+          ocrProgressBar.style.width = `${progress}%`;
+        }
+      } else {
+        if (state.ocrCurrentPage && state.ocrTotalPages) {
+          ocrProgressLabel.textContent = `Page ${state.ocrCurrentPage} of ${state.ocrTotalPages}: ${m.status}...`;
+        } else {
+          ocrProgressLabel.textContent = m.status;
+        }
+      }
+    }
+  });
+
+  worker.lang = lang;
+  tesseractWorker = worker;
+  return worker;
+}
+
+if (btnOcrPage) {
+  btnOcrPage.addEventListener('click', async () => {
+    if (!state.isLoaded || !state.pdfJsDoc) return;
+
+    setLoading(true, 'Running OCR...');
+    ocrProgressContainer.style.display = 'block';
+
+    try {
+      const lang = ocrLangSelect.value;
+      const worker = await initTesseractWorker(lang);
+
+      const pageNum = state.currentPage;
+      const page = await state.pdfJsDoc.getPage(pageNum);
+
+      // Render at higher scale (2.0) for increased OCR accuracy
+      const ocrScale = 2.0;
+      const viewport = page.getViewport({ scale: ocrScale });
+
+      const offscreenCanvas = document.createElement('canvas');
+      offscreenCanvas.width = viewport.width;
+      offscreenCanvas.height = viewport.height;
+      const offscreenCtx = offscreenCanvas.getContext('2d');
+
+      ocrProgressLabel.textContent = 'Rendering page to image...';
+      await page.render({ canvasContext: offscreenCtx, viewport }).promise;
+
+      ocrProgressLabel.textContent = 'Analyzing image...';
+      const canvasDataUrl = offscreenCanvas.toDataURL('image/jpeg', 0.85);
+
+      ocrProgressLabel.textContent = 'Running recognition...';
+      const { data } = await worker.recognize(canvasDataUrl);
+
+      if (!data.words || data.words.length === 0) {
+        showToast('No text detected on this page.', 'warning');
+        return;
+      }
+
+      ocrProgressLabel.textContent = 'Overlaying text onto PDF...';
+      await pushToUndo();
+
+      const pdfLibPages = state.pdfLibDoc.getPages();
+      const pdfPage = pdfLibPages[pageNum - 1];
+      const { width: pdfPageWidth, height: pdfPageHeight } = pdfPage.getSize();
+
+      // Determine font depending on whether Hindi/Devanagari is used
+      let font;
+      const containsHindi = lang.includes('hin');
+
+      if (containsHindi) {
+        font = await getDevanagariFont();
+      } else {
+        if (!state.embeddedFont) {
+          state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+        }
+        font = state.embeddedFont;
+      }
+
+      // Add words to PDF invisibly (sandwich style)
+      for (const word of data.words) {
+        const text = word.text.trim();
+        if (!text) continue;
+
+        const bbox = word.bbox;
+        const w = (bbox.x1 - bbox.x0) / ocrScale;
+        const h = (bbox.y1 - bbox.y0) / ocrScale;
+
+        const pdfX = bbox.x0 / ocrScale;
+        // Text baseline corresponds to y1 on canvas
+        const pdfY = pdfPageHeight - (bbox.y1 / ocrScale);
+
+        // drawText at mapped coordinates
+        pdfPage.drawText(text, {
+          x: pdfX,
+          y: pdfY,
+          size: Math.max(4, h * 0.85),
+          font: font,
+          color: PDFLib.rgb(0, 0, 0),
+          opacity: 0.001
+        });
+      }
+
+      const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+      state.embeddedFont = null;
+      await loadPdfFromBytes(bytes, false);
+      
+      state.cachedPageTexts = null;
+      if (state.searchQuery) performSearch(state.searchQuery);
+
+      showToast('OCR complete! Scanned page is now searchable and editable.', 'success');
+    } catch (err) {
+      console.error('[OCR Error]', err);
+      showToast('OCR failed. Check console for details.', 'error');
+    } finally {
+      setLoading(false);
+      ocrProgressContainer.style.display = 'none';
+    }
+  });
+}
+
+if (btnOcrDoc) {
+  btnOcrDoc.addEventListener('click', async () => {
+    if (!state.isLoaded || !state.pdfJsDoc) return;
+
+    setLoading(true, 'Running document OCR...');
+    ocrProgressContainer.style.display = 'block';
+
+    try {
+      const lang = ocrLangSelect.value;
+      const worker = await initTesseractWorker(lang);
+      const totalPages = state.totalPages;
+
+      await pushToUndo();
+
+      let font;
+      const containsHindi = lang.includes('hin');
+
+      if (containsHindi) {
+        font = await getDevanagariFont();
+      } else {
+        if (!state.embeddedFont) {
+          state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+        }
+        font = state.embeddedFont;
+      }
+
+      const pdfLibPages = state.pdfLibDoc.getPages();
+
+      for (let p = 1; p <= totalPages; p++) {
+        state.ocrCurrentPage = p;
+        state.ocrTotalPages = totalPages;
+
+        ocrProgressLabel.textContent = `Page ${p} of ${totalPages}: Rendering page...`;
+        ocrProgressPct.textContent = `${Math.round(((p - 1) / totalPages) * 100)}%`;
+        ocrProgressBar.style.width = `${Math.round(((p - 1) / totalPages) * 100)}%`;
+
+        const page = await state.pdfJsDoc.getPage(p);
+
+        const ocrScale = 2.0;
+        const viewport = page.getViewport({ scale: ocrScale });
+
+        const offscreenCanvas = document.createElement('canvas');
+        offscreenCanvas.width = viewport.width;
+        offscreenCanvas.height = viewport.height;
+        const offscreenCtx = offscreenCanvas.getContext('2d');
+
+        await page.render({ canvasContext: offscreenCtx, viewport }).promise;
+
+        ocrProgressLabel.textContent = `Page ${p} of ${totalPages}: Analyzing image...`;
+        const canvasDataUrl = offscreenCanvas.toDataURL('image/jpeg', 0.85);
+
+        const { data } = await worker.recognize(canvasDataUrl);
+
+        if (data.words && data.words.length > 0) {
+          const pdfPage = pdfLibPages[p - 1];
+          const { width: pdfPageWidth, height: pdfPageHeight } = pdfPage.getSize();
+
+          for (const word of data.words) {
+            const text = word.text.trim();
+            if (!text) continue;
+
+            const bbox = word.bbox;
+            const w = (bbox.x1 - bbox.x0) / ocrScale;
+            const h = (bbox.y1 - bbox.y0) / ocrScale;
+
+            const pdfX = bbox.x0 / ocrScale;
+            const pdfY = pdfPageHeight - (bbox.y1 / ocrScale);
+
+            pdfPage.drawText(text, {
+              x: pdfX,
+              y: pdfY,
+              size: Math.max(4, h * 0.85),
+              font: font,
+              color: PDFLib.rgb(0, 0, 0),
+              opacity: 0.001
+            });
+          }
+        }
+      }
+
+      delete state.ocrCurrentPage;
+      delete state.ocrTotalPages;
+
+      ocrProgressLabel.textContent = 'Saving document...';
+      const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+      state.embeddedFont = null;
+      await loadPdfFromBytes(bytes, false);
+      
+      state.cachedPageTexts = null;
+      if (state.searchQuery) performSearch(state.searchQuery);
+
+      showToast('Document OCR complete! All pages are now searchable.', 'success');
+    } catch (err) {
+      console.error('[Document OCR Error]', err);
+      showToast('Document OCR failed. Check console.', 'error');
+    } finally {
+      setLoading(false);
+      ocrProgressContainer.style.display = 'none';
+    }
+  });
+}
+
+/* ================================================================
+   SECTION 22.2 — CONVERT & CREATE
+ ================================================================ */
+if (btnCreateBlank) {
+  btnCreateBlank.addEventListener('click', async () => {
+    setLoading(true, 'Creating blank PDF...');
+    try {
+      const newDoc = await PDFLib.PDFDocument.create();
+      newDoc.registerFontkit(_fontkit);
+      newDoc.addPage([595, 842]); // A4 Size
+
+      const bytes = new Uint8Array(await newDoc.save({ useObjectStreams: false }));
+      state.fileName = 'untitled.pdf';
+      fileNameDisplay.textContent = 'untitled.pdf';
+      fileNameDisplay.classList.add('loaded');
+
+      history.undoStack = [];
+      history.redoStack = [];
+
+      dropZone.style.display = 'none';
+      canvasWrapper.style.display = 'block';
+      pdfCanvas.style.display = 'block';
+      overlayCanvas.style.display = 'block';
+
+      await loadPdfFromBytes(bytes, true);
+      showToast('Blank A4 PDF created! 📄', 'success');
+    } catch (err) {
+      console.error('[CreateBlankError]', err);
+      showToast('Failed to create blank PDF.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  });
+}
+
+async function convertImageFileToPdfBytes(file) {
+  const bytes = await file.arrayBuffer();
+  const newDoc = await PDFLib.PDFDocument.create();
+  newDoc.registerFontkit(_fontkit);
+
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: file.type }));
+  const img = new Image();
+  img.src = blobUrl;
+  await new Promise(res => { img.onload = res; img.onerror = res; });
+  URL.revokeObjectURL(blobUrl);
+
+  const w = img.naturalWidth || 595;
+  const h = img.naturalHeight || 842;
+
+  const page = newDoc.addPage([w, h]);
+
+  let embeddedImg;
+  if (file.type.includes('png')) {
+    embeddedImg = await newDoc.embedPng(bytes);
+  } else if (file.type.includes('webp')) {
+    // Draw WebP onto an offscreen canvas and export as PNG to embed in PDF
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = w;
+    tempCanvas.height = h;
+    const tempCtx = tempCanvas.getContext('2d');
+    tempCtx.drawImage(img, 0, 0);
+    const pngDataUrl = tempCanvas.toDataURL('image/png');
+    const base64Data = pngDataUrl.split(',')[1];
+    const binaryStr = atob(base64Data);
+    const pngBytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      pngBytes[i] = binaryStr.charCodeAt(i);
+    }
+    embeddedImg = await newDoc.embedPng(pngBytes.buffer);
+  } else {
+    embeddedImg = await newDoc.embedJpg(bytes);
+  }
+
+  page.drawImage(embeddedImg, { x: 0, y: 0, width: w, height: h });
+  return new Uint8Array(await newDoc.save({ useObjectStreams: false }));
+}
+
+if (btnConvertImage) {
+  btnConvertImage.addEventListener('click', () => {
+    convertImgUpload.click();
+  });
+}
+
+if (convertImgUpload) {
+  convertImgUpload.addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      showToast('Please select a PNG, JPG, or WebP image.', 'error');
+      return;
+    }
+
+    setLoading(true, 'Converting image to PDF...');
+    try {
+      const savedBytes = await convertImageFileToPdfBytes(file);
+      state.fileName = file.name.replace(/\.[^/.]+$/, "") + '.pdf';
+      fileNameDisplay.textContent = state.fileName;
+      fileNameDisplay.classList.add('loaded');
+
+      history.undoStack = [];
+      history.redoStack = [];
+
+      dropZone.style.display = 'none';
+      canvasWrapper.style.display = 'block';
+      pdfCanvas.style.display = 'block';
+      overlayCanvas.style.display = 'block';
+
+      await loadPdfFromBytes(savedBytes, true);
+      showToast('Image converted to PDF! 🖼️', 'success');
+    } catch (err) {
+      console.error('[ConvertImageError]', err);
+      showToast('Failed to convert image.', 'error');
+    } finally {
+      setLoading(false);
+      convertImgUpload.value = '';
+    }
+  });
+}
+
+if (btnExportPageImg) {
+  btnExportPageImg.addEventListener('click', () => {
+    if (!state.isLoaded || !pdfCanvas) return;
+
+    setLoading(true, 'Exporting page as PNG...');
+    try {
+      const pngDataUrl = pdfCanvas.toDataURL('image/png');
+      const a = Object.assign(document.createElement('a'), {
+        href: pngDataUrl,
+        download: state.fileName.replace(/\.pdf$/i, '') + `_page_${state.currentPage}.png`
+      });
+      a.click();
+      showToast('Page exported as PNG! 📸', 'success');
+    } catch (err) {
+      console.error('[ExportImageError]', err);
+      showToast('Failed to export page as image.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  });
+}
+
 function pdfToCanvas(pdfX, pdfY) {
   return {
     x: pdfX * state.zoom,
     y: (state.currentPageSize.height - pdfY) * state.zoom,
   };
+}
+
+/* ================================================================
+   SECTION 22.3 — TEXT SEARCH
+ ================================================================ */
+async function cacheAllPageTexts() {
+  if (state.cachedPageTexts) return;
+  state.cachedPageTexts = [];
+  for (let p = 1; p <= state.totalPages; p++) {
+    const page = await state.pdfJsDoc.getPage(p);
+    const textContent = await page.getTextContent();
+    state.cachedPageTexts.push(textContent.items.map((item, idx) => ({
+      str: item.str,
+      itemIndex: idx,
+      transform: item.transform,
+      width: item.width
+    })));
+  }
+}
+
+async function performSearch(query) {
+  state.searchQuery = query;
+  state.searchResults = [];
+  state.currentMatchIndex = -1;
+
+  if (!query) {
+    searchResultsCount.textContent = '0 of 0';
+    if (btnSearchPrev) btnSearchPrev.disabled = true;
+    if (btnSearchNext) btnSearchNext.disabled = true;
+    clearSearchHighlights();
+    return;
+  }
+
+  setLoading(true, 'Searching document...');
+  try {
+    await cacheAllPageTexts();
+  } catch (err) {
+    console.error('[Search Cache Error]', err);
+    showToast('Failed to read document text for search.', 'error');
+    setLoading(false);
+    return;
+  }
+  setLoading(false);
+
+  const lowerQuery = query.toLowerCase();
+  for (let p = 1; p <= state.totalPages; p++) {
+    const items = state.cachedPageTexts[p - 1];
+    items.forEach(item => {
+      const lowerStr = item.str.toLowerCase();
+      let startIndex = 0;
+      while (true) {
+        const idx = lowerStr.indexOf(lowerQuery, startIndex);
+        if (idx === -1) break;
+        state.searchResults.push({
+          pageNum: p,
+          itemIndex: item.itemIndex,
+          str: item.str,
+          matchIndex: idx,
+          tx: item.transform[4],
+          ty: item.transform[5],
+          fontHeight: item.transform[3],
+          width: item.width
+        });
+        startIndex = idx + lowerQuery.length;
+      }
+    });
+  }
+
+  const count = state.searchResults.length;
+  if (count > 0) {
+    state.currentMatchIndex = 0;
+    searchResultsCount.textContent = `1 of ${count}`;
+    if (btnSearchPrev) btnSearchPrev.disabled = false;
+    if (btnSearchNext) btnSearchNext.disabled = false;
+    await jumpToMatch(state.currentMatchIndex);
+  } else {
+    searchResultsCount.textContent = '0 of 0';
+    if (btnSearchPrev) btnSearchPrev.disabled = true;
+    if (btnSearchNext) btnSearchNext.disabled = true;
+    clearSearchHighlights();
+  }
+}
+
+async function jumpToMatch(index) {
+  if (index < 0 || index >= state.searchResults.length) return;
+  state.currentMatchIndex = index;
+  const match = state.searchResults[index];
+
+  if (state.currentPage !== match.pageNum) {
+    await renderPage(match.pageNum);
+  } else {
+    renderSearchHighlights();
+  }
+
+  searchResultsCount.textContent = `${index + 1} of ${state.searchResults.length}`;
+  
+  // Direct scroll call
+  scrollMatchIntoView(match);
+}
+
+function scrollMatchIntoView(match) {
+  if (!textLayerDiv) return;
+  const activeHl = textLayerDiv.querySelector('.search-match-highlight.active');
+  if (activeHl) {
+    activeHl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function renderSearchHighlights() {
+  clearSearchHighlights();
+
+  if (!state.searchQuery || state.searchResults.length === 0 || !textLayerDiv) return;
+
+  const currentPageMatches = state.searchResults.filter(
+    m => m.pageNum === state.currentPage
+  );
+
+  currentPageMatches.forEach(match => {
+    const overallIndex = state.searchResults.indexOf(match);
+    const isActive = overallIndex === state.currentMatchIndex;
+
+    const canvasPos = pdfToCanvas(match.tx, match.ty);
+    const fontSz = match.fontHeight * state.zoom;
+    const itemWidth = match.width * state.zoom;
+
+    const ratioStart = match.matchIndex / match.str.length;
+    const ratioLen = state.searchQuery.length / match.str.length;
+
+    const matchX = canvasPos.x + itemWidth * ratioStart;
+    const matchW = itemWidth * ratioLen;
+    const matchY = canvasPos.y - fontSz;
+    const matchH = fontSz;
+
+    const hl = document.createElement('div');
+    hl.className = 'search-match-highlight';
+    if (isActive) {
+      hl.classList.add('active');
+    }
+    hl.style.left = `${matchX}px`;
+    hl.style.top = `${matchY}px`;
+    hl.style.width = `${matchW}px`;
+    hl.style.height = `${matchH}px`;
+
+    textLayerDiv.appendChild(hl);
+  });
+}
+
+function clearSearchHighlights() {
+  if (textLayerDiv) {
+    const existing = textLayerDiv.querySelectorAll('.search-match-highlight');
+    existing.forEach(el => el.remove());
+  }
+}
+
+async function showNextMatch() {
+  if (state.searchResults.length === 0) return;
+  const nextIndex = (state.currentMatchIndex + 1) % state.searchResults.length;
+  await jumpToMatch(nextIndex);
+}
+
+async function showPrevMatch() {
+  if (state.searchResults.length === 0) return;
+  const prevIndex = (state.currentMatchIndex - 1 + state.searchResults.length) % state.searchResults.length;
+  await jumpToMatch(prevIndex);
+}
+
+function wireSearchEvents() {
+  if (!btnSearchToggle) return;
+
+  btnSearchToggle.addEventListener('click', () => {
+    if (searchWidget.style.display === 'none') {
+      searchWidget.style.display = 'flex';
+      searchInput.focus();
+      if (searchInput.value.trim()) {
+        performSearch(searchInput.value.trim());
+      }
+    } else {
+      searchWidget.style.display = 'none';
+      searchInput.value = '';
+      performSearch('');
+    }
+  });
+
+  btnSearchClose.addEventListener('click', () => {
+    searchWidget.style.display = 'none';
+    searchInput.value = '';
+    performSearch('');
+  });
+
+  searchInput.addEventListener('input', () => {
+    performSearch(searchInput.value.trim());
+  });
+
+  searchInput.addEventListener('keydown', async e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        await showPrevMatch();
+      } else {
+        await showNextMatch();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      btnSearchClose.click();
+    }
+  });
+
+  if (btnSearchNext) btnSearchNext.addEventListener('click', showNextMatch);
+  if (btnSearchPrev) btnSearchPrev.addEventListener('click', showPrevMatch);
 }
 
 function wireFloatingWidget() {
@@ -2353,6 +3226,7 @@ function wireFloatingWidget() {
   updateHistoryButtons();
   updateZoomLabel();
   wireFloatingWidget();
+  wireSearchEvents();
   setTool('select');
   console.log('[PDF Editor Pro v4] Ready âœ”');
 })();

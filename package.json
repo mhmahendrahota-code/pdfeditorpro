@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "localize": "node localize.js",
-    "dist": "npm run localize && electron-builder --win portable"
+    "dist": "npm run localize && electron-builder --win"
   },
   "author": "Mahendra K. Hota",
   "license": "MIT",
@@ -24,8 +24,18 @@
     "appId": "com.pdfeditorpro.app",
     "productName": "PDFEditorPro",
     "win": {
-      "target": "portable",
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PDF Editor Pro"
     },
     "files": [
       "index.html",

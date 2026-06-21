@@ -15,6 +15,8 @@
   <script src="libs/pdf.min.js"></script>
   <!-- pdf-lib -->
   <script src="libs/pdf-lib.min.js"></script>
+  <!-- Tesseract.js for OCR -->
+  <script src="libs/tesseract.min.js"></script>
 
   <!-- Bootstrap Icons -->
   <link rel="stylesheet" href="libs/bootstrap-icons.min.css"/>
@@ -37,6 +39,7 @@
     <div class="divider-v" aria-hidden="true"></div>
 
     <button id="btn-toggle-sidebar" class="tb-icon-btn" title="Toggle Sidebar (Ctrl+B)" aria-label="Toggle Sidebar"><i class="bi bi-layout-sidebar"></i></button>
+    <button id="btn-home" class="tb-icon-btn" title="Go to Dashboard" aria-label="Go to Dashboard" style="display:none;"><i class="bi bi-house-door"></i></button>
 
     <div class="divider-v" aria-hidden="true"></div>
 
@@ -59,6 +62,8 @@
       <button id="btn-download" class="tb-icon-btn" disabled aria-label="Download PDF" title="Download edited PDF"><i class="bi bi-download"></i></button>
       <!-- Print -->
       <button id="btn-print" class="tb-icon-btn" disabled aria-label="Print" title="Print PDF"><i class="bi bi-printer"></i></button>
+      <!-- Search -->
+      <button id="btn-search-toggle" class="tb-icon-btn" disabled aria-label="Find in Document (Ctrl+F)" title="Find in Document (Ctrl+F)"><i class="bi bi-search"></i></button>
 
       <div class="divider-v" aria-hidden="true"></div>
 
@@ -188,6 +193,7 @@
         <span class="bi"><i class="bi bi-plus-circle"></i></span> Merge PDF
       </button>
       <input type="file" id="pdf-merge-upload" accept=".pdf,application/pdf" style="display:none;" aria-label="Select PDF to merge"/>
+      <input type="file" id="db-ocr-upload" accept=".pdf,image/png,image/jpeg,image/webp" style="display:none;" aria-label="Select file for OCR"/>
 
       <!-- History -->
       <span class="s-label">History</span>
@@ -253,8 +259,9 @@
       <span class="s-label">Batch Tools</span>
       
       <!-- Watermark Collapsible -->
-      <details class="sb-details">
-        <summary class="sb-details-summary"><i class="bi bi-shield-fill-check"></i> Watermark</summary>
+      <!-- Watermark Collapsible -->
+      <div id="watermark-details-sidebar" class="sb-details">
+        <div class="sb-details-summary"><span><i class="bi bi-shield-fill-check"></i> Watermark</span></div>
         <div class="sb-details-content">
           <input type="text" id="watermark-text" class="input-field" placeholder="CONFIDENTIAL" style="margin-bottom:6px;"/>
           <div class="topt-row" style="display:flex; gap:6px; margin-bottom:6px;">
@@ -273,11 +280,11 @@
           </div>
           <button id="btn-apply-watermark" class="btn btn-sb btn-success" disabled>Apply Watermark</button>
         </div>
-      </details>
+      </div>
 
       <!-- Page Numbers Collapsible -->
-      <details class="sb-details" style="margin-top:4px; margin-bottom:8px;">
-        <summary class="sb-details-summary"><i class="bi bi-hash"></i> Page Numbers</summary>
+      <div id="pgnumbers-details-sidebar" class="sb-details" style="margin-top:4px; margin-bottom:8px;">
+        <div class="sb-details-summary"><span><i class="bi bi-hash"></i> Page Numbers</span></div>
         <div class="sb-details-content">
           <div style="margin-bottom:6px;">
             <label class="topt-label" for="pgnum-pos">Position</label>
@@ -302,7 +309,61 @@
           </div>
           <button id="btn-apply-pgnumbers" class="btn btn-sb btn-success" disabled>Apply Numbers</button>
         </div>
-      </details>
+      </div>
+
+      <!-- OCR Collapsible -->
+      <div id="ocr-details-sidebar" class="sb-details open" style="margin-top:4px; margin-bottom:8px;">
+        <div class="sb-details-summary"><span><i class="bi bi-eye"></i> OCR (Scan to Text)</span></div>
+        <div class="sb-details-content">
+          <div style="margin-bottom:6px;">
+            <label class="topt-label" for="ocr-lang">Language</label>
+            <select id="ocr-lang" class="input-field" style="background:var(--bg-glass); color:var(--text-primary); border:1px solid var(--border);">
+              <option value="eng">English</option>
+              <option value="hin">Hindi (Devanagari)</option>
+              <option value="eng+hin">English + Hindi</option>
+            </select>
+          </div>
+          <button id="btn-ocr-page" class="btn btn-sb btn-success" disabled>OCR Current Page</button>
+          <button id="btn-ocr-doc" class="btn btn-sb btn-neutral" disabled style="margin-top:6px;">OCR Entire Document</button>
+          <div id="ocr-progress-container" style="display:none; margin-top:8px;">
+            <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-secondary); margin-bottom:3px;">
+              <span id="ocr-progress-label">OCR Progress:</span>
+              <span id="ocr-progress-pct">0%</span>
+            </div>
+            <div style="width:100%; height:4px; background:var(--border); border-radius:2px; overflow:hidden;">
+              <div id="ocr-progress-bar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Convert & Create Collapsible -->
+      <div id="convert-details-sidebar" class="sb-details open" style="margin-top:4px; margin-bottom:8px;">
+        <div class="sb-details-summary"><span><i class="bi bi-arrow-left-right"></i> Convert & Create</span></div>
+        <div id="convert-details-content" class="sb-details-content">
+          <!-- Create Blank PDF -->
+          <button id="btn-create-blank" class="btn btn-sb btn-neutral">
+            <span class="bi"><i class="bi bi-file-earmark-plus"></i></span> Create Blank PDF
+          </button>
+          
+          <div class="divider-v" style="width:100%; height:1px; background:var(--border); margin:4px 0;"></div>
+          
+          <!-- Convert Image to PDF -->
+          <label class="topt-label">Convert Image to PDF</label>
+          <button id="btn-convert-image" class="btn btn-sb btn-neutral">
+            <span class="bi"><i class="bi bi-image"></i></span> Select Image
+          </button>
+          <input type="file" id="convert-img-upload" accept="image/png,image/jpeg,image/webp" style="display:none;" aria-label="Select image to convert to PDF"/>
+
+          <div class="divider-v" style="width:100%; height:1px; background:var(--border); margin:4px 0;"></div>
+
+          <!-- Export Page as Image -->
+          <label class="topt-label">Export Page as Image</label>
+          <button id="btn-export-page-img" class="btn btn-sb btn-neutral" disabled>
+            <span class="bi"><i class="bi bi-file-earmark-image"></i></span> Export Page as PNG
+          </button>
+        </div>
+      </div>
 
       <!-- Keyboard shortcuts -->
       <span class="s-label">Shortcuts</span>
@@ -333,17 +394,79 @@
        CANVAS AREA
   ═════════════════════════════════════════════════════ -->
   <div id="canvas-container" style="grid-area: canvas; position: relative; overflow: hidden; display: flex; flex-direction: column; height: 100%; width: 100%;">
+    
+    <!-- Floating Text Search Widget -->
+    <div id="search-widget" class="search-widget" style="display: none;" aria-label="Text search widget">
+      <div class="search-input-wrapper">
+        <i class="bi bi-search search-icon" aria-hidden="true"></i>
+        <input type="text" id="search-input" placeholder="Find in document..." aria-label="Search text"/>
+      </div>
+      <span id="search-results-count" class="search-results-count" aria-live="polite">0 of 0</span>
+      <div class="search-nav-btns">
+        <button id="btn-search-prev" class="search-nav-btn" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled><i class="bi bi-chevron-up"></i></button>
+        <button id="btn-search-next" class="search-nav-btn" title="Next match (Enter)" aria-label="Next match" disabled><i class="bi bi-chevron-down"></i></button>
+      </div>
+      <button id="btn-search-close" class="search-nav-btn close-btn" title="Close search (Esc)" aria-label="Close search"><i class="bi bi-x-lg"></i></button>
+    </div>
+
     <main id="canvas-area" role="main" aria-label="PDF Viewer">
 
       <!-- Drop zone (hidden after PDF loads) -->
-      <div id="drop-zone" role="button" tabindex="0"
-           aria-label="Drop PDF here or click to open"
-           onkeydown="if(event.key==='Enter'||event.key===' ')document.getElementById('pdf-upload').click()">
-        <div class="drop-icon" aria-hidden="true"><i class="bi bi-file-earmark-pdf" style="font-size: 48px; color: var(--text-secondary);"></i></div>
-        <h1 class="drop-title">Drop a PDF here</h1>
-        <p class="drop-sub">Or click the button below to browse your files.</p>
-        <button id="btn-open-drop" class="btn-upload"><i class="bi bi-folder2-open"></i> Browse Files</button>
-        <p class="drop-sub" style="font-size:11px;">Supported: <strong>.pdf</strong> · 100% client-side</p>
+      <div id="drop-zone" class="dashboard-container" aria-label="PDF Editor Pro Dashboard">
+        
+        <!-- Left: Upload Card -->
+        <div class="dashboard-card upload-card" id="db-upload-card" tabindex="0" role="button" aria-label="Drag & drop PDF here or browse">
+          <div class="drop-icon" aria-hidden="true"><i class="bi bi-cloud-upload-fill"></i></div>
+          <h2 class="drop-title">Drop your PDF here</h2>
+          <p class="drop-sub">Drag & drop your PDF file or click to browse local files.</p>
+          <button id="btn-open-drop" class="btn-upload" type="button"><i class="bi bi-folder2-open"></i> Browse PDF</button>
+          <p class="drop-sub" style="font-size:11px; margin-top: 4px;">Supported: <strong>.pdf</strong> (100% Client-Side)</p>
+        </div>
+
+        <!-- Right: Quick Tools Card -->
+        <div class="dashboard-card tools-card">
+          <h2 class="tools-title"><i class="bi bi-grid-fill"></i> Quick Tools Dashboard</h2>
+          <p class="tools-sub">Access powerful PDF features directly without loading a file first.</p>
+          
+          <div class="tools-grid">
+            <!-- Tool 1: OCR Scan to Text -->
+            <div class="tool-card" id="db-btn-ocr" tabindex="0" role="button">
+              <div class="tool-card-icon ocr-icon"><i class="bi bi-eye"></i></div>
+              <div class="tool-card-content">
+                <h3 class="tool-card-title">OCR (Scan to Text)</h3>
+                <p class="tool-card-desc">Recognize & extract text from scanned PDFs/images to edit or highlight them.</p>
+              </div>
+            </div>
+
+            <!-- Tool 2: Convert Image to PDF -->
+            <div class="tool-card" id="db-btn-convert" tabindex="0" role="button">
+              <div class="tool-card-icon convert-icon"><i class="bi bi-image"></i></div>
+              <div class="tool-card-content">
+                <h3 class="tool-card-title">Convert Image to PDF</h3>
+                <p class="tool-card-desc">Instantly convert PNG, JPG, or WebP images into editable PDF documents.</p>
+              </div>
+            </div>
+
+            <!-- Tool 3: Merge PDF Documents -->
+            <div class="tool-card" id="db-btn-merge" tabindex="0" role="button">
+              <div class="tool-card-icon merge-icon"><i class="bi bi-files"></i></div>
+              <div class="tool-card-content">
+                <h3 class="tool-card-title">Merge PDF Files</h3>
+                <p class="tool-card-desc">Combine multiple PDF documents together in a single, unified file.</p>
+              </div>
+            </div>
+
+            <!-- Tool 4: Create Blank PDF -->
+            <div class="tool-card" id="db-btn-blank" tabindex="0" role="button">
+              <div class="tool-card-icon blank-icon"><i class="bi bi-file-earmark-plus"></i></div>
+              <div class="tool-card-content">
+                <h3 class="tool-card-title">Create Blank PDF</h3>
+                <p class="tool-card-desc">Generate a clean, blank A4 PDF page to write, sketch, or stamp images on.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </div>
 
       <!-- Canvas wrapper: pdf-canvas + overlay-canvas stacked -->
