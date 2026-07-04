@@ -1053,6 +1053,10 @@ body{
   pointer-events: auto;
 }
 
+#text-layer.editing-active + #overlay-canvas {
+  pointer-events: none;
+}
+
 .text-item {
   position: absolute;
   color: transparent;
@@ -1085,6 +1089,29 @@ body{
   color: var(--edit-color, #000000) !important; /* Visual color matching user selection */
   box-shadow: 0 0 12px rgba(124, 109, 243, 0.4);
   z-index: 100; /* Pop on top when editing */
+}
+
+/* Drag & Drop for Select Tool */
+#text-layer.tool-select {
+  pointer-events: auto;
+}
+#text-layer.tool-select .text-item {
+  cursor: grab;
+}
+#text-layer.tool-select .text-item:hover {
+  background: rgba(130, 91, 246, 0.1);
+  border: 1px dashed rgba(130, 91, 246, 0.4);
+  border-radius: 2px;
+}
+#text-layer.tool-select .text-item.moving {
+  cursor: grabbing;
+  background: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--accent) !important;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg), var(--shadow-glow);
+  z-index: 1000 !important;
+  padding: 2px;
 }
 
 /* ═══════════════════════════════════════════════════════

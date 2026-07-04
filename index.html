@@ -79,6 +79,7 @@
 
     <!-- Group 1: Navigation -->
     <button class="tool-btn active" data-tool="select" title="Select Tool (V)" aria-label="Select tool"><i class="bi bi-cursor"></i></button>
+    <button class="tool-btn"        data-tool="move-area" title="Select & Move Area (M)" aria-label="Select & Move Area"><i class="bi bi-arrows-move"></i></button>
     <button class="tool-btn"        data-tool="pan"    title="Hand / Pan Tool (Spacebar)" aria-label="Pan tool"><i class="bi bi-hand-index-thumb"></i></button>
 
     <div class="toolbar-sep" aria-hidden="true"></div>
@@ -365,10 +366,30 @@
         </div>
       </div>
 
+      <!-- Sanitize Collapsible -->
+      <div id="sanitize-details-sidebar" class="sb-details" style="margin-top:4px; margin-bottom:8px;">
+        <div class="sb-details-summary"><span><i class="bi bi-shield-lock-fill"></i> Sanitize Document</span></div>
+        <div class="sb-details-content">
+          <p class="img-hint" style="margin-bottom:8px; text-align:left; padding:0;">Permanently remove metadata, hidden information, comments, and links to make the PDF secure.</p>
+          <label class="topt-check-label" for="chk-san-metadata" style="display:flex; align-items:center; gap:6px; margin-bottom:6px; user-select:none;">
+            <input type="checkbox" id="chk-san-metadata" checked /> Remove Metadata
+          </label>
+          <label class="topt-check-label" for="chk-san-links" style="display:flex; align-items:center; gap:6px; margin-bottom:6px; user-select:none;">
+            <input type="checkbox" id="chk-san-links" checked /> Remove Links & Annotations
+          </label>
+          <label class="topt-check-label" for="chk-san-forms" style="display:flex; align-items:center; gap:6px; margin-bottom:8px; user-select:none;">
+            <input type="checkbox" id="chk-san-forms" checked /> Flatten Form Fields
+          </label>
+          <button id="btn-sanitize-doc" class="btn btn-sb btn-danger" disabled>
+            <span class="bi"><i class="bi bi-shield-lock"></i></span> Sanitize PDF
+          </button>
+        </div>
+      </div>
+
       <!-- Keyboard shortcuts -->
       <span class="s-label">Shortcuts</span>
       <div class="shortcut-list">
-        <div><kbd>V</kbd> Select &nbsp;<kbd>T</kbd> Text</div>
+        <div><kbd>V</kbd> Select &nbsp;<kbd>M</kbd> Move Area &nbsp;<kbd>T</kbd> Text</div>
         <div><kbd>H</kbd> Highlight &nbsp;<kbd>P</kbd> Pen</div>
         <div><kbd>R</kbd> Rect &nbsp;<kbd>E</kbd> Ellipse &nbsp;<kbd>L</kbd> Line</div>
         <div><kbd>I</kbd> Image &nbsp;<kbd>S</kbd> Sign &nbsp;<kbd>Esc</kbd> Cancel</div>
@@ -494,6 +515,11 @@
           <!-- Save check button -->
           <button id="fl-text-save" class="btn btn-success" style="padding:2px 8px; font-size:10px; height:22px; border-radius:4px; line-height:1; display:flex; align-items:center; gap:2px;" title="Save (Enter)"><i class="bi bi-check-lg"></i> Done</button>
         </div>
+        <!-- Floating toolbar for selection tool (move-area) -->
+        <div id="selection-float-bar" style="display:none; position:absolute; z-index:1000; gap:6px; align-items:center; background:var(--bg-elevated); border:1px solid var(--border-accent); border-radius:8px; padding:4px 8px; box-shadow:var(--shadow-lg), var(--shadow-glow); pointer-events:auto; backdrop-filter:blur(8px);">
+          <button id="btn-selection-apply" class="btn btn-success" style="padding:2px 8px; font-size:10px; height:22px; border-radius:4px; line-height:1; display:flex; align-items:center; gap:2px;" title="Apply (Enter)"><i class="bi bi-check-lg"></i> Apply</button>
+          <button id="btn-selection-cancel" class="btn btn-danger" style="padding:2px 8px; font-size:10px; height:22px; border-radius:4px; line-height:1; display:flex; align-items:center; gap:2px;" title="Cancel (Esc)"><i class="bi bi-x-lg"></i> Cancel</button>
+        </div>
       </div>
 
     </main><!-- /#canvas-area -->
@@ -528,7 +554,7 @@
       <span>Tool:</span><span id="stat-tool">Select</span>
     </div>
     <div class="stat-segment">
-      <span style="opacity: 0.7; font-weight: 500;">Developed by Mahendra K. Hota</span>
+      <span style="color: var(--accent-light); font-weight: 600; text-shadow: 0 0 10px var(--accent-glow); opacity: 1;">Developed by Mahendra K. Hota</span>
       <div class="stat-sep"></div>
       <span id="stat-page">—</span>
       <div class="stat-sep"></div>

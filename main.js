@@ -1,5 +1,10 @@
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
+const { autoUpdater } = require('electron-updater');
+
+// Configure autoUpdater logger
+autoUpdater.logger = console;
+
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -28,6 +33,11 @@ function createWindow() {
 
 app.whenReady().then(() => {
   createWindow();
+
+  // Check for updates and notify the user
+  autoUpdater.checkForUpdatesAndNotify().catch((err) => {
+    console.error("Failed to check for updates:", err);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

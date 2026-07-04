@@ -79,6 +79,11 @@ const flFontInc = document.getElementById('fl-font-inc');
 const flTextDelete = document.getElementById('fl-text-delete');
 const flTextSave = document.getElementById('fl-text-save');
 
+// Floating Selection Area Toolbar DOM References
+const selectionFloatBar = document.getElementById('selection-float-bar');
+const btnSelectionApply = document.getElementById('btn-selection-apply');
+const btnSelectionCancel = document.getElementById('btn-selection-cancel');
+
 // === Floating Edit Toolbar Handlers ===
 if (flEditToolbar) {
   // Prevent toolbar click from blurring the active text element
@@ -128,6 +133,20 @@ if (flEditToolbar) {
     state.activeEditingTextItem = null;
     flEditToolbar.style.display = 'none';
   });
+}
+
+// === Floating Selection Area Toolbar Handlers ===
+if (selectionFloatBar) {
+  selectionFloatBar.addEventListener('mousedown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  if (btnSelectionApply) {
+    btnSelectionApply.addEventListener('click', applyAreaSelection);
+  }
+  if (btnSelectionCancel) {
+    btnSelectionCancel.addEventListener('click', cancelAreaSelection);
+  }
 }
 
 
@@ -208,6 +227,10 @@ const btnConvertImage = document.getElementById('btn-convert-image');
 const convertImgUpload = document.getElementById('convert-img-upload');
 const btnExportPageImg = document.getElementById('btn-export-page-img');
 
+// Sanitization Elements
+const btnSanitizeDoc = document.getElementById('btn-sanitize-doc');
+
+
 /* ================================================================
    SECTION 2 â€” APPLICATION STATE
  ================================================================ */
@@ -243,6 +266,9 @@ const state = {
   searchResults: [],
   currentMatchIndex: -1,
   cachedPageTexts: null,
+
+  moveAreaSelection: null, // { sx, sy, sw, sh, imgBytes, imgElement }
+  moveAreaDrag: null,      // { dragging, startX, startY, currentX, currentY, elemStartX, elemStartY }
 };
 
 /* ================================================================
@@ -337,7 +363,7 @@ function updateButtonStates() {
     btnZoomIn, btnZoomOut, btnFitWidth, btnPrev, btnNext,
     pageInput, btnRotateCW, btnRotateCCW, btnDeletePage,
     btnMergePdf, btnApplyWatermark, btnApplyPgnumbers, btnOcrPage, btnOcrDoc,
-    btnExportPageImg, btnSearchToggle,
+    btnExportPageImg, btnSearchToggle, btnSanitizeDoc,
   ].forEach(el => { if (el) el.disabled = off; });
 
   if (btnHome) {
@@ -369,6 +395,7 @@ function canvasToPdf(cx, cy) {
 /** Map: tool â†’ which option groups to show */
 const TOOL_OPTIONS_MAP = {
   select: [],
+  'move-area': [],
   pan: [],
   text: ['color', 'fontsize'],
   highlight: ['color', 'opacity'],
@@ -389,6 +416,7 @@ const TOOL_OPTIONS_MAP = {
 
 const TOOL_CURSORS = {
   select: 'default',
+  'move-area': 'crosshair',
   pan: 'grab',
   text: 'text',
   highlight: 'crosshair',
@@ -407,7 +435,7 @@ const TOOL_CURSORS = {
 };
 
 const TOOL_NAMES = {
-  select: 'Select', pan: 'Hand / Pan', text: 'Text', highlight: 'Highlight',
+  select: 'Select', 'move-area': 'Select & Move Area', pan: 'Hand / Pan', text: 'Text', highlight: 'Highlight',
   pen: 'Pen / Draw', rectangle: 'Rectangle', ellipse: 'Ellipse',
   line: 'Line', image: 'Image Stamp',
   whiteout: 'Whiteout', redact: 'Redact', link: 'Hyperlink',
@@ -431,6 +459,11 @@ function updateToolOptions(tool) {
 
 /** Activate a tool: update button states, cursor, status bar. */
 function setTool(tool) {
+  if (tool !== 'select' && tool !== 'move-area') {
+    if (state.moveAreaSelection) {
+      applyAreaSelection();
+    }
+  }
   state.activeTool = tool;
 
   // Update toolbar buttons
@@ -459,7 +492,7 @@ function setTool(tool) {
   if (textLayerDiv) {
     textLayerDiv.className = '';
     textLayerDiv.classList.add(`tool-${tool}`);
-    textLayerDiv.classList.toggle('editing-active', tool === 'edit-text');
+    textLayerDiv.classList.toggle('editing-active', tool === 'edit-text' || tool === 'select');
   }
 
   if (flEditToolbar) {
@@ -473,6 +506,7 @@ function setTool(tool) {
 
 async function renderPage(pageNumber) {
   if (!state.pdfJsDoc) return;
+  cancelAreaSelection();
 
   if (state.rendering) {
     state.pendingRenderPage = pageNumber;
@@ -538,6 +572,220 @@ const _fontkit = require('@pdf-lib/fontkit');
 const Tesseract = require('./libs/tesseract.min.js');
 const _TEMP_PDF = _path.join(_os.tmpdir(), 'pdfeditor_preview.pdf');
 
+function saveHiddenRegionsToKeywords(pdfDoc, regions) {
+  if (!pdfDoc) return;
+  const existingKeywordsStr = pdfDoc.getKeywords() || '';
+  const existingKeywords = existingKeywordsStr ? existingKeywordsStr.split(/[,\s]+/).filter(k => k && !k.startsWith('hiddenregions_')) : [];
+  const jsonStr = JSON.stringify(regions);
+  const base64Str = btoa(unescape(encodeURIComponent(jsonStr)));
+  const newKeywords = [...existingKeywords, `hiddenregions_${base64Str}`];
+  pdfDoc.setKeywords(newKeywords);
+}
+
+function loadHiddenRegionsFromKeywords(pdfDoc) {
+  if (!pdfDoc) return [];
+  const keywordsStr = pdfDoc.getKeywords() || '';
+  const keywords = keywordsStr ? keywordsStr.split(/[,\s]+/) : [];
+  const metaKeyword = keywords.find(k => k.startsWith('hiddenregions_'));
+  if (metaKeyword) {
+    try {
+      const base64Str = metaKeyword.substring('hiddenregions_'.length);
+      const jsonStr = decodeURIComponent(escape(atob(base64Str)));
+      return JSON.parse(jsonStr);
+    } catch (e) {
+      console.error('Error parsing hidden regions from PDF keywords:', e);
+    }
+  }
+  return [];
+}
+
+function isTextItemHidden(tx, ty, itemWidth, fontHeight, pageNum, itemText) {
+  if (!state.hiddenTextRegions) return false;
+  return state.hiddenTextRegions.some(region => {
+    if (region.page !== pageNum) return false;
+    if (region.text !== undefined && itemText.trim() !== region.text.trim()) return false;
+
+    const centerX = tx + itemWidth / 2;
+    const centerY = ty + fontHeight / 2;
+
+    const isInside = (
+      centerX >= (region.x - 1) &&
+      centerX <= (region.x + region.width + 1) &&
+      centerY >= (region.y - 1) &&
+      centerY <= (region.y + region.height + 1)
+    );
+    return isInside;
+  });
+}
+
+function cancelAreaSelection() {
+  state.moveAreaSelection = null;
+  state.moveAreaDrag = null;
+  clearOverlay();
+  if (selectionFloatBar) selectionFloatBar.style.display = 'none';
+}
+
+async function applyAreaSelection() {
+  if (!state.moveAreaSelection) return;
+  const { sx, sy, sw, sh, imgBytes } = state.moveAreaSelection;
+  const dx = state.moveAreaSelection.dx || 0;
+  const dy = state.moveAreaSelection.dy || 0;
+  
+  cancelAreaSelection();
+  
+  if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+    await commitAreaMove(sx, sy, sw, sh, dx, dy, imgBytes);
+  }
+}
+
+function positionSelectionFloatBar() {
+  if (!selectionFloatBar || !state.moveAreaSelection) return;
+  const { sx, sy, sw, sh } = state.moveAreaSelection;
+  let dx = state.moveAreaSelection.dx || 0;
+  let dy = state.moveAreaSelection.dy || 0;
+  
+  if (state.moveAreaDrag && state.moveAreaDrag.dragging) {
+    dx += state.moveAreaDrag.currentX - state.moveAreaDrag.startX;
+    dy += state.moveAreaDrag.currentY - state.moveAreaDrag.startY;
+  }
+  
+  const destX = sx + dx;
+  const destY = sy + dy;
+  const topPos = destY - 40;
+  const leftPos = destX;
+  
+  selectionFloatBar.style.left = `${Math.max(0, leftPos)}px`;
+  selectionFloatBar.style.top = `${Math.max(0, topPos)}px`;
+  selectionFloatBar.style.display = 'flex';
+}
+
+function findObjectBoundingBox(canvas, clickX, clickY) {
+  const ctx = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  
+  const startX = Math.round(clickX);
+  const startY = Math.round(clickY);
+  
+  if (startX < 0 || startX >= width || startY < 0 || startY >= height) return null;
+  
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
+  
+  const bgR = data[0];
+  const bgG = data[1];
+  const bgB = data[2];
+  const bgA = data[3];
+  
+  function isBackground(x, y) {
+    const idx = (y * width + x) * 4;
+    const r = data[idx];
+    const g = data[idx + 1];
+    const b = data[idx + 2];
+    const a = data[idx + 3];
+    if (a === 0 || bgA === 0) return a === 0;
+    return Math.abs(r - bgR) < 8 && Math.abs(g - bgG) < 8 && Math.abs(b - bgB) < 8;
+  }
+  
+  let foundStart = false;
+  let sx = startX;
+  let sy = startY;
+  
+  if (isBackground(sx, sy)) {
+    const maxRadius = 15;
+    for (let r = 1; r <= maxRadius; r++) {
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dy of [-r, r]) {
+          const px = sx + dx;
+          const py = sy + dy;
+          if (px >= 0 && px < width && py >= 0 && py < height && !isBackground(px, py)) {
+            sx = px;
+            sy = py;
+            foundStart = true;
+            break;
+          }
+        }
+        if (foundStart) break;
+      }
+      if (foundStart) break;
+      for (let dy = -r + 1; dy < r; dy++) {
+        for (let dx of [-r, r]) {
+          const px = sx + dx;
+          const py = sy + dy;
+          if (px >= 0 && px < width && py >= 0 && py < height && !isBackground(px, py)) {
+            sx = px;
+            sy = py;
+            foundStart = true;
+            break;
+          }
+        }
+        if (foundStart) break;
+      }
+      if (foundStart) break;
+    }
+  } else {
+    foundStart = true;
+  }
+  
+  if (!foundStart) return null;
+  
+  const visited = new Uint8Array(width * height);
+  const queue = [];
+  let qHead = 0;
+  
+  queue.push(sx, sy);
+  visited[sy * width + sx] = 1;
+  
+  let minX = sx;
+  let maxX = sx;
+  let minY = sy;
+  let maxY = sy;
+  
+  const maxPixels = 100000;
+  let pixelCount = 0;
+  
+  while (qHead < queue.length && pixelCount < maxPixels) {
+    const cx = queue[qHead++];
+    const cy = queue[qHead++];
+    pixelCount++;
+    
+    if (cx < minX) minX = cx;
+    if (cx > maxX) maxX = cx;
+    if (cy < minY) minY = cy;
+    if (cy > maxY) maxY = cy;
+    
+    const neighbors = [
+      cx - 1, cy,
+      cx + 1, cy,
+      cx, cy - 1,
+      cx, cy + 1
+    ];
+    
+    for (let i = 0; i < neighbors.length; i += 2) {
+      const nx = neighbors[i];
+      const ny = neighbors[i + 1];
+      if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+        const idx = ny * width + nx;
+        if (!visited[idx]) {
+          visited[idx] = 1;
+          if (!isBackground(nx, ny)) {
+            queue.push(nx, ny);
+          }
+        }
+      }
+    }
+  }
+  
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  
+  if (w > 5 && h > 5 && w < width * 0.95 && h < height * 0.95) {
+    return { x: minX, y: minY, width: w, height: h };
+  }
+  
+  return null;
+}
+
 /**
  * Loads a PDF from raw bytes into both pdf-lib (for editing) and pdf.js (for
  * rendering). Before loading into pdf.js, we create a FRESH PDF document by
@@ -551,6 +799,7 @@ async function loadPdfFromBytes(bytes, resetPage = true) {
     state.pdfLibDoc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
     state.pdfLibDoc.registerFontkit(_fontkit);
     state.embeddedFont = null;
+    state.hiddenTextRegions = loadHiddenRegionsFromKeywords(state.pdfLibDoc) || [];
 
     // ── 2. Create a FRESH PDF (full rewrite, no incremental update) ────────
     //   This removes all compressed cross-reference streams from the original
@@ -1016,6 +1265,67 @@ btnRotateCW.addEventListener('click', () => rotatePage(state.currentPage, 90));
 btnRotateCCW.addEventListener('click', () => rotatePage(state.currentPage, -90));
 btnDeletePage.addEventListener('click', () => deletePage(state.currentPage));
 
+async function sanitizeDocument() {
+  if (!state.isLoaded) return;
+  const removeMetadata = document.getElementById('chk-san-metadata')?.checked;
+  const removeLinks = document.getElementById('chk-san-links')?.checked;
+  const flattenForms = document.getElementById('chk-san-forms')?.checked;
+
+  if (!removeMetadata && !removeLinks && !flattenForms) {
+    showToast('Please select at least one sanitization option.', 'warning');
+    return;
+  }
+
+  setLoading(true, 'Sanitizing document…');
+  try {
+    await pushToUndo();
+
+    if (removeMetadata) {
+      state.pdfLibDoc.setTitle('');
+      state.pdfLibDoc.setAuthor('');
+      state.pdfLibDoc.setSubject('');
+      state.pdfLibDoc.setCreator('');
+      state.pdfLibDoc.setProducer('');
+      state.pdfLibDoc.setCreationDate(new Date());
+      state.pdfLibDoc.setModificationDate(new Date());
+
+      const catalog = state.pdfLibDoc.catalog;
+      if (catalog.has(PDFLib.PDFName.of('Metadata'))) {
+        catalog.delete(PDFLib.PDFName.of('Metadata'));
+      }
+    }
+
+    if (removeLinks) {
+      const pages = state.pdfLibDoc.getPages();
+      pages.forEach((page) => {
+        if (page.node.has(PDFLib.PDFName.of('Annots'))) {
+          page.node.delete(PDFLib.PDFName.of('Annots'));
+        }
+      });
+    }
+
+    if (flattenForms) {
+      const form = state.pdfLibDoc.getForm();
+      form.updateFieldAppearances();
+      form.flatten();
+    }
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Document sanitized successfully!', 'success');
+  } catch (err) {
+    console.error('[sanitizeDocument]', err);
+    showToast('Sanitization failed.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+if (btnSanitizeDoc) {
+  btnSanitizeDoc.addEventListener('click', sanitizeDocument);
+}
+
 /* ================================================================
    SECTION 11 â€” DOWNLOAD & PRINT
 ================================================================ */
@@ -1179,12 +1489,26 @@ function drawHighlightPreview(sx, sy, ex, ey, cfg) {
   overlayCtx.fillRect(sx, sy, ex - sx, ey - sy);
 }
 
-/* â”€â”€ Mouse events â”€â”€ */
+/* ── Mouse events ── */
+// Decouple status bar coordinate tracking to canvasWrapper so it works when overlayCanvas has pointer-events: none
+canvasWrapper.addEventListener('mousemove', e => {
+  if (!state.isLoaded) return;
+  const rect = canvasWrapper.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
+    const pdfCoord = canvasToPdf(x, y);
+    statCursor.textContent = `X: ${pdfCoord.x.toFixed(1)}pt  Y: ${pdfCoord.y.toFixed(1)}pt`;
+  }
+});
+
+canvasWrapper.addEventListener('mouseleave', () => {
+  statCursor.textContent = 'X: — Y: —';
+});
+
 overlayCanvas.addEventListener('mousedown', e => {
   if (!state.isLoaded) return;
   const { offsetX: x, offsetY: y } = e;
-
-  if (state.activeTool === 'select') return;
 
   if (state.activeTool === 'pan') {
     draw.isPanning = true;
@@ -1195,6 +1519,65 @@ overlayCanvas.addEventListener('mousedown', e => {
       scrollLeft: canvasArea.scrollLeft,
       scrollTop: canvasArea.scrollTop
     };
+    return;
+  }
+
+  if (state.activeTool === 'select' || state.activeTool === 'move-area') {
+    if (state.moveAreaSelection) {
+      const { sx, sy, sw, sh } = state.moveAreaSelection;
+      const dx = state.moveAreaSelection.dx || 0;
+      const dy = state.moveAreaSelection.dy || 0;
+      const destX = sx + dx;
+      const destY = sy + dy;
+      if (x >= destX && x <= destX + sw && y >= destY && y <= destY + sh) {
+        state.moveAreaDrag = {
+          dragging: true,
+          startX: x,
+          startY: y,
+          currentX: x,
+          currentY: y,
+          elemStartX: sx,
+          elemStartY: sy
+        };
+        overlayCanvas.style.cursor = 'grabbing';
+        return;
+      } else {
+        cancelAreaSelection();
+      }
+    }
+
+    const objBox = findObjectBoundingBox(pdfCanvas, x, y);
+    if (objBox) {
+      setLoading(true, 'Selecting component...');
+      setTimeout(async () => {
+        try {
+          const { imgBytes, imgElement } = await capturePageRegion(objBox.x, objBox.y, objBox.width, objBox.height);
+          state.moveAreaSelection = {
+            sx: objBox.x,
+            sy: objBox.y,
+            sw: objBox.width,
+            sh: objBox.height,
+            imgBytes,
+            imgElement,
+            dx: 0,
+            dy: 0
+          };
+          drawMoveAreaPreview();
+          positionSelectionFloatBar();
+        } catch (err) {
+          console.error('[MagicSelectError]', err);
+          showToast('Failed to select clicked component.', 'error');
+          cancelAreaSelection();
+        } finally {
+          setLoading(false);
+        }
+      }, 50);
+      return;
+    }
+
+    draw.active = true;
+    draw.startX = x; draw.startY = y;
+    draw.currentX = x; draw.currentY = y;
     return;
   }
 
@@ -1227,15 +1610,42 @@ overlayCanvas.addEventListener('mousedown', e => {
 overlayCanvas.addEventListener('mousemove', e => {
   const { offsetX: x, offsetY: y } = e;
 
-  // Update status bar cursor coordinates
-  const pdfCoord = canvasToPdf(x, y);
-  statCursor.textContent = `X: ${pdfCoord.x.toFixed(1)}pt  Y: ${pdfCoord.y.toFixed(1)}pt`;
-
   if (draw.isPanning) {
     const dx = e.clientX - draw.panStart.x;
     const dy = e.clientY - draw.panStart.y;
     canvasArea.scrollLeft = draw.panStart.scrollLeft - dx;
     canvasArea.scrollTop = draw.panStart.scrollTop - dy;
+    return;
+  }
+
+  if (state.activeTool === 'select' || state.activeTool === 'move-area') {
+    if (state.moveAreaDrag && state.moveAreaDrag.dragging) {
+      state.moveAreaDrag.currentX = x;
+      state.moveAreaDrag.currentY = y;
+      drawMoveAreaPreview();
+      positionSelectionFloatBar();
+      return;
+    }
+    if (draw.active) {
+      draw.currentX = x;
+      draw.currentY = y;
+      drawSelectionBoxPreview(draw.startX, draw.startY, x, y);
+      return;
+    }
+
+    // Hover cursor styling when inside selection box
+    if (state.moveAreaSelection) {
+      const { sx, sy, sw, sh } = state.moveAreaSelection;
+      const dx = state.moveAreaSelection.dx || 0;
+      const dy = state.moveAreaSelection.dy || 0;
+      const destX = sx + dx;
+      const destY = sy + dy;
+      if (x >= destX && x <= destX + sw && y >= destY && y <= destY + sh) {
+        overlayCanvas.style.cursor = 'move';
+      } else {
+        overlayCanvas.style.cursor = 'crosshair';
+      }
+    }
     return;
   }
 
@@ -1277,6 +1687,55 @@ overlayCanvas.addEventListener('mouseup', async e => {
     return;
   }
 
+  if (state.activeTool === 'select' || state.activeTool === 'move-area') {
+    if (state.moveAreaDrag && state.moveAreaDrag.dragging) {
+      state.moveAreaDrag.dragging = false;
+      overlayCanvas.style.cursor = 'move';
+
+      const dx = state.moveAreaDrag.currentX - state.moveAreaDrag.startX;
+      const dy = state.moveAreaDrag.currentY - state.moveAreaDrag.startY;
+
+      state.moveAreaSelection.dx = (state.moveAreaSelection.dx || 0) + dx;
+      state.moveAreaSelection.dy = (state.moveAreaSelection.dy || 0) + dy;
+      state.moveAreaDrag = null;
+
+      drawMoveAreaPreview();
+      positionSelectionFloatBar();
+      return;
+    }
+
+    if (draw.active) {
+      draw.active = false;
+      draw.currentX = e.offsetX;
+      draw.currentY = e.offsetY;
+
+      const sx = Math.min(draw.startX, draw.currentX);
+      const sy = Math.min(draw.startY, draw.currentY);
+      const sw = Math.abs(draw.currentX - draw.startX);
+      const sh = Math.abs(draw.currentY - draw.startY);
+
+      if (sw < 5 || sh < 5) {
+        cancelAreaSelection();
+        return;
+      }
+
+      setLoading(true, 'Capturing selection...');
+      try {
+        const { imgBytes, imgElement } = await capturePageRegion(sx, sy, sw, sh);
+        state.moveAreaSelection = { sx, sy, sw, sh, imgBytes, imgElement, dx: 0, dy: 0 };
+        drawMoveAreaPreview();
+        positionSelectionFloatBar();
+      } catch (err) {
+        console.error('[CaptureRegionError]', err);
+        showToast('Failed to capture selection.', 'error');
+        cancelAreaSelection();
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+  }
+
   if (!draw.active) return;
   draw.active = false;
   draw.currentX = e.offsetX;
@@ -1301,7 +1760,6 @@ overlayCanvas.addEventListener('mouseup', async e => {
 });
 
 overlayCanvas.addEventListener('mouseleave', () => {
-  statCursor.textContent = 'X: â€” Y: â€”';
   if (draw.isPanning) {
     draw.isPanning = false;
     overlayCanvas.style.cursor = 'grab';
@@ -1377,28 +1835,45 @@ async function commitDrawing(tool, cfg) {
         });
         break;
       }
-      case 'whiteout': {
-        const x = Math.min(start.x, end.x);
-        const y = Math.min(start.y, end.y);
-        const w = Math.abs(end.x - start.x);
-        const h = Math.abs(end.y - start.y);
-        page.drawRectangle({
-          x, y, width: w, height: h,
-          color: PDFLib.rgb(1, 1, 1),
-          borderWidth: 0,
-        });
-        break;
-      }
+      case 'whiteout':
       case 'redact': {
-        const x = Math.min(start.x, end.x);
-        const y = Math.min(start.y, end.y);
-        const w = Math.abs(end.x - start.x);
-        const h = Math.abs(end.y - start.y);
-        page.drawRectangle({
-          x, y, width: w, height: h,
-          color: PDFLib.rgb(0, 0, 0),
-          borderWidth: 0,
-        });
+        const pageNum = state.currentPage;
+        const page = await state.pdfJsDoc.getPage(pageNum);
+        const scale = 2.5; // High quality 2.5x scale rasterization
+        const viewport = page.getViewport({ scale: scale });
+
+        const offscreenCanvas = document.createElement('canvas');
+        offscreenCanvas.width = viewport.width;
+        offscreenCanvas.height = viewport.height;
+        const offCtx = offscreenCanvas.getContext('2d');
+
+        // Render current PDF page content to the off-screen canvas
+        await page.render({ canvasContext: offCtx, viewport: viewport }).promise;
+
+        // Overlay the redact/whiteout box directly onto the canvas pixels
+        const scaleFactor = scale / state.zoom;
+        const ox = Math.min(draw.startX, draw.currentX) * scaleFactor;
+        const oy = Math.min(draw.startY, draw.currentY) * scaleFactor;
+        const ow = Math.abs(draw.currentX - draw.startX) * scaleFactor;
+        const oh = Math.abs(draw.currentY - draw.startY) * scaleFactor;
+
+        offCtx.fillStyle = tool === 'whiteout' ? '#ffffff' : '#000000';
+        offCtx.fillRect(ox, oy, ow, oh);
+
+        // Convert the canvas to flat PNG bytes
+        const imgDataUrl = offscreenCanvas.toDataURL('image/png');
+        const response = await fetch(imgDataUrl);
+        const imgBytes = new Uint8Array(await response.arrayBuffer());
+
+        // Embed PNG and insert replacement page in pdf-lib
+        const embeddedImg = await state.pdfLibDoc.embedPng(imgBytes);
+        const vpScale1 = page.getViewport({ scale: 1 });
+        const vpWidth = vpScale1.width;
+        const vpHeight = vpScale1.height;
+
+        const newPage = state.pdfLibDoc.insertPage(pageNum - 1, [vpWidth, vpHeight]);
+        newPage.drawImage(embeddedImg, { x: 0, y: 0, width: vpWidth, height: vpHeight });
+        state.pdfLibDoc.removePage(pageNum);
         break;
       }
     }
@@ -1697,7 +2172,8 @@ document.addEventListener('keydown', async e => {
     const toolMap = {
       v: 'select', t: 'text', h: 'highlight', p: 'pen',
       r: 'rectangle', e: 'ellipse', l: 'line', i: 'image',
-      w: 'whiteout', d: 'redact', k: 'link', x: 'edit-text'
+      w: 'whiteout', d: 'redact', k: 'link', x: 'edit-text',
+      m: 'move-area'
     };
     if (toolMap[e.key.toLowerCase()]) { setTool(toolMap[e.key.toLowerCase()]); return; }
 
@@ -1707,7 +2183,20 @@ document.addEventListener('keydown', async e => {
       return;
     }
 
-    if (e.key === 'Escape') { cancelFloatingText(); setTool('select'); return; }
+    if (e.key === 'Enter') {
+      if (state.moveAreaSelection) {
+        e.preventDefault();
+        await applyAreaSelection();
+        return;
+      }
+    }
+
+    if (e.key === 'Escape') {
+      cancelFloatingText();
+      cancelAreaSelection();
+      setTool('select');
+      return;
+    }
 
     switch (e.key) {
       case 'ArrowRight': case 'PageDown':
@@ -2319,6 +2808,10 @@ async function renderTextLayer(page) {
       const ty = item.transform[5];
       const fontHeight = item.transform[3];
 
+      if (isTextItemHidden(tx, ty, item.width, fontHeight, state.currentPage, item.str)) {
+        return;
+      }
+
       const canvasPos = pdfToCanvas(tx, ty);
 
       const div = document.createElement('div');
@@ -2343,12 +2836,327 @@ async function renderTextLayer(page) {
         startEditingTextItem(div);
       });
 
+      setupTextItemDrag(div); // Wire up Select Mode drag & drop
+
       textLayerDiv.appendChild(div);
     });
   } catch (err) {
     console.error('[renderTextLayer]', err);
   } finally {
     renderSearchHighlights();
+  }
+}
+
+// ── MOVE ELEMENT & MOVE AREA HELPERS ──
+function setupTextItemDrag(div) {
+  let isDragging = false;
+  let startX = 0;
+  let startY = 0;
+  let startLeft = 0;
+  let startTop = 0;
+  let dragThreshold = 3; // pixels
+  let hasMoved = false;
+
+  div.addEventListener('mousedown', e => {
+    if (state.activeTool !== 'select') return;
+    if (div.getAttribute('contenteditable') === 'true') return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    isDragging = true;
+    hasMoved = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    startLeft = parseFloat(div.style.left) || 0;
+    startTop = parseFloat(div.style.top) || 0;
+
+    div.classList.add('moving');
+
+    const canvasOverlay = document.getElementById('overlay-canvas');
+    if (canvasOverlay) canvasOverlay.style.pointerEvents = 'none';
+
+    const onMouseMove = ev => {
+      if (!isDragging) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+
+      if (!hasMoved && (Math.abs(dx) > dragThreshold || Math.abs(dy) > dragThreshold)) {
+        hasMoved = true;
+      }
+
+      if (hasMoved) {
+        div.style.left = `${startLeft + dx}px`;
+        div.style.top = `${startTop + dy}px`;
+      }
+    };
+
+    const onMouseUp = async ev => {
+      if (!isDragging) return;
+      isDragging = false;
+      div.classList.remove('moving');
+      if (canvasOverlay) canvasOverlay.style.pointerEvents = '';
+
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+
+      if (hasMoved && (Math.abs(dx) > dragThreshold || Math.abs(dy) > dragThreshold)) {
+        const finalLeft = startLeft + dx;
+        const finalTop = startTop + dy;
+        const fontHeight = parseFloat(div.dataset.pdfH) || 12;
+
+        const finalCanvasX = finalLeft;
+        const finalCanvasY = finalTop + (fontHeight * state.zoom);
+
+        const pdfCoords = canvasToPdf(finalCanvasX, finalCanvasY);
+
+        await commitTextMove(div, pdfCoords.x, pdfCoords.y);
+      } else {
+        div.style.left = `${startLeft}px`;
+        div.style.top = `${startTop}px`;
+      }
+    };
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  });
+}
+
+async function commitTextMove(div, newX, newY) {
+  setLoading(true, 'Moving text...');
+  try {
+    await pushToUndo();
+
+    const origX = parseFloat(div.dataset.pdfX);
+    const origY = parseFloat(div.dataset.pdfY);
+    const origW = parseFloat(div.dataset.pdfW);
+    const origH = parseFloat(div.dataset.pdfH);
+    const text = div.dataset.originalText;
+
+    if (isNaN(origX) || isNaN(origY) || isNaN(origW) || isNaN(origH)) {
+      throw new Error('NaN value detected in original text coordinates.');
+    }
+
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    const containsHindi = /[\u0900-\u097F]/.test(text);
+    let font;
+    if (containsHindi) {
+      font = await getDevanagariFont();
+    } else {
+      if (!state.embeddedFont) {
+        state.embeddedFont = await state.pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+      }
+      font = state.embeddedFont;
+    }
+
+    const fontSize = origH;
+    const lines = wrapText(text, origW, font, fontSize);
+    const lineSpacing = fontSize * 1.25;
+
+    const rectHeight = origH + (lines.length - 1) * lineSpacing + 3.5;
+    const rectY = origY - (lines.length - 1) * lineSpacing - 2;
+
+    page.drawRectangle({
+      x: origX - 1,
+      y: rectY,
+      width: origW + 2.5,
+      height: rectHeight,
+      color: PDFLib.rgb(1, 1, 1),
+      borderWidth: 0
+    });
+
+    state.hiddenTextRegions = state.hiddenTextRegions || [];
+    state.hiddenTextRegions.push({
+      page: state.currentPage,
+      x: origX - 1,
+      y: rectY,
+      width: origW + 2.5,
+      height: rectHeight,
+      text: text
+    });
+    saveHiddenRegionsToKeywords(state.pdfLibDoc, state.hiddenTextRegions);
+
+    const finalColor = div.dataset.pdfColor || '#000000';
+    const parsedColor = hexToRgb(finalColor);
+
+    lines.forEach((line, index) => {
+      const lineY = newY - index * lineSpacing;
+      page.drawText(line, {
+        x: newX,
+        y: lineY,
+        size: fontSize,
+        font: font,
+        color: parsedColor,
+      });
+    });
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Text moved successfully! ✨', 'success');
+  } catch (err) {
+    console.error('[commitTextMove]', err);
+    showToast('Failed to move text.', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function capturePageRegion(sx, sy, sw, sh) {
+  const ocrScale = 2.5;
+  const page = await state.pdfJsDoc.getPage(state.currentPage);
+  const viewport = page.getViewport({ scale: ocrScale });
+
+  const offscreenCanvas = document.createElement('canvas');
+  offscreenCanvas.width = viewport.width;
+  offscreenCanvas.height = viewport.height;
+  const offCtx = offscreenCanvas.getContext('2d');
+
+  await page.render({ canvasContext: offCtx, viewport: viewport }).promise;
+
+  const scaleFactor = ocrScale / state.zoom;
+  const cropX = sx * scaleFactor;
+  const cropY = sy * scaleFactor;
+  const cropW = sw * scaleFactor;
+  const cropH = sh * scaleFactor;
+
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = cropW;
+  cropCanvas.height = cropH;
+  const cropCtx = cropCanvas.getContext('2d');
+  cropCtx.drawImage(offscreenCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+
+  const imgDataUrl = cropCanvas.toDataURL('image/png');
+  const response = await fetch(imgDataUrl);
+  const imgBytes = new Uint8Array(await response.arrayBuffer());
+
+  const imgElement = new Image();
+  imgElement.src = imgDataUrl;
+  await new Promise(resolve => {
+    imgElement.onload = resolve;
+  });
+
+  return { imgBytes, imgElement };
+}
+
+function drawSelectionBoxPreview(sx, sy, ex, ey, isFinal = false) {
+  clearOverlay();
+  const x = Math.min(sx, ex);
+  const y = Math.min(sy, ey);
+  const w = Math.abs(ex - sx);
+  const h = Math.abs(ey - sy);
+
+  overlayCtx.fillStyle = 'rgba(130, 91, 246, 0.08)';
+  overlayCtx.fillRect(x, y, w, h);
+
+  overlayCtx.strokeStyle = isFinal ? 'var(--accent)' : 'var(--text-secondary)';
+  overlayCtx.lineWidth = isFinal ? 1.5 : 1;
+  overlayCtx.setLineDash(isFinal ? [6, 3] : [4, 4]);
+  overlayCtx.strokeRect(x, y, w, h);
+  overlayCtx.setLineDash([]);
+}
+
+function drawMoveAreaPreview() {
+  if (!state.moveAreaSelection) return;
+  const { sx, sy, sw, sh, imgElement } = state.moveAreaSelection;
+  
+  let dx = state.moveAreaSelection.dx || 0;
+  let dy = state.moveAreaSelection.dy || 0;
+  
+  if (state.moveAreaDrag && state.moveAreaDrag.dragging) {
+    const dragDx = state.moveAreaDrag.currentX - state.moveAreaDrag.startX;
+    const dragDy = state.moveAreaDrag.currentY - state.moveAreaDrag.startY;
+    dx += dragDx;
+    dy += dragDy;
+  }
+
+  clearOverlay();
+
+  overlayCtx.fillStyle = '#ffffff';
+  overlayCtx.fillRect(sx, sy, sw, sh);
+
+  overlayCtx.strokeStyle = 'rgba(130, 91, 246, 0.4)';
+  overlayCtx.lineWidth = 1;
+  overlayCtx.setLineDash([4, 4]);
+  overlayCtx.strokeRect(sx, sy, sw, sh);
+
+  const destX = sx + dx;
+  const destY = sy + dy;
+  overlayCtx.drawImage(imgElement, destX, destY, sw, sh);
+
+  overlayCtx.strokeStyle = 'var(--accent)';
+  overlayCtx.lineWidth = 1.5;
+  overlayCtx.setLineDash([6, 3]);
+  overlayCtx.strokeRect(destX, destY, sw, sh);
+  overlayCtx.setLineDash([]);
+}
+
+async function commitAreaMove(sx, sy, sw, sh, dx, dy, imgBytes) {
+  setLoading(true, 'Moving area...');
+  try {
+    await pushToUndo();
+
+    const origStart = canvasToPdf(sx, sy);
+    const origEnd = canvasToPdf(sx + sw, sy + sh);
+
+    const origPdfX = Math.min(origStart.x, origEnd.x);
+    const origPdfY = Math.min(origStart.y, origEnd.y);
+    const origPdfW = Math.abs(origEnd.x - origStart.x);
+    const origPdfH = Math.abs(origEnd.y - origStart.y);
+
+    const destStart = canvasToPdf(sx + dx, sy + dy);
+    const destEnd = canvasToPdf(sx + dx + sw, sy + dy + sh);
+
+    const destPdfX = Math.min(destStart.x, destEnd.x);
+    const destPdfY = Math.min(destStart.y, destEnd.y);
+    const destPdfW = Math.abs(destEnd.x - destStart.x);
+    const destPdfH = Math.abs(destEnd.y - destStart.y);
+
+    const pages = state.pdfLibDoc.getPages();
+    const page = pages[state.currentPage - 1];
+
+    page.drawRectangle({
+      x: origPdfX,
+      y: origPdfY,
+      width: origPdfW,
+      height: origPdfH,
+      color: PDFLib.rgb(1, 1, 1),
+      borderWidth: 0
+    });
+
+    state.hiddenTextRegions = state.hiddenTextRegions || [];
+    state.hiddenTextRegions.push({
+      page: state.currentPage,
+      x: origPdfX,
+      y: origPdfY,
+      width: origPdfW,
+      height: origPdfH
+    });
+    saveHiddenRegionsToKeywords(state.pdfLibDoc, state.hiddenTextRegions);
+
+    const embeddedImg = await state.pdfLibDoc.embedPng(imgBytes);
+
+    page.drawImage(embeddedImg, {
+      x: destPdfX,
+      y: destPdfY,
+      width: destPdfW,
+      height: destPdfH
+    });
+
+    const bytes = new Uint8Array(await state.pdfLibDoc.save({ useObjectStreams: false }));
+    state.embeddedFont = null;
+    await loadPdfFromBytes(bytes, false);
+    showToast('Area moved successfully! 📐', 'success');
+  } catch (err) {
+    console.error('[commitAreaMove]', err);
+    showToast('Failed to move area.', 'error');
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -2523,6 +3331,17 @@ async function commitTextEdit(div, newText) {
       color: PDFLib.rgb(1, 1, 1),
       borderWidth: 0
     });
+
+    state.hiddenTextRegions = state.hiddenTextRegions || [];
+    state.hiddenTextRegions.push({
+      page: state.currentPage,
+      x: x - 1,
+      y: rectY,
+      width: w + 2.5,
+      height: rectHeight,
+      text: div.dataset.originalText
+    });
+    saveHiddenRegionsToKeywords(state.pdfLibDoc, state.hiddenTextRegions);
 
     // Retrieve color from div dataset (preserve or match attributes)
     const finalColor = div.dataset.pdfColor || '#000000';
